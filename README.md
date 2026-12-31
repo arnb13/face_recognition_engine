@@ -35,10 +35,20 @@ dependencies:
 <uses-permission android:name="android.permission.CAMERA" />
 ```
 
+Then create `android/app/proguard-rules.pro` with this line. **Without it, face
+detection works in debug but fails in release builds:**
+
+```
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
+```
+
 **iOS:** add `NSCameraUsageDescription` to `Info.plist`, then follow the
 [ML Kit plugin's iOS setup](https://pub.dev/packages/google_mlkit_face_detection#ios).
 It asks for the `-ObjC` and `-all_load` linker flags, and for
 `GoogleMVFaceDetectorResources.bundle` to be added to the Runner target by hand.
+Also add `camera: 0.12.1` to your app's dependencies: `camera` 0.12.2 delivers
+[sideways front-camera frames](https://github.com/flutter/flutter/issues/196204)
+on iPhone 17 Pro models, and probably upside-down ones in landscape on others.
 
 **Model:** none is bundled. Add a MobileFaceNet `.tflite` (112×112 RGB float
 input, 192-value output) to your app and declare it:
@@ -95,8 +105,16 @@ await store.add(alice);
 // Later: pass store.all as `candidates`.
 ```
 
-The file is not encrypted. Embeddings are biometric data, so check what your
-users and local law require.
+Embeddings are biometric data, so check what your users and local law require:
+
+- The file and photos are not encrypted. Android also backs them up to the user's
+  Google Drive unless you
+  [exclude them](https://developer.android.com/identity/data/autobackup).
+- A damaged file is kept as `face_profiles.json.corrupt`, which may include people
+  you remove later. `clear()` deletes it.
+- ML Kit runs on the device but
+  [reports usage metrics](https://developers.google.com/ml-kit/android-data-disclosure)
+  to Google.
 
 ## Liveness and spoofing
 
@@ -114,12 +132,18 @@ matched.
   theme, so pass `accentColor`.
 - **`InterpreterOptions` now comes from `flutter_litert`**, which replaces
   `tflite_flutter`. This matters only if you pass `options` to
-  `FaceRecognizer.create`. `GpuDelegateV2` no longer exists on Android.
+  `FaceRecognizer.create`: add `flutter_litert` to your app. `GpuDelegateV2` no
+  longer exists on Android.
+- **Using ML Kit yourself?** Raise `google_mlkit_face_detection` to `^1.0.3`.
 - **Remove the JVM-target block** the 1.x README had you add to
   `android/build.gradle.kts`, unless another plugin needs it.
 - **Enrolled people:** Android enrollments stay valid if you keep the same model
   file. On iOS, enroll everyone again: 1.x cropped the wrong part of the frame.
 - **`RecognitionResult.profile` is now null when nothing matched.**
+- **`FaceProfileStore` changes show once they are saved**, so `await` them.
+  `load()` throws if the file exists but can't be read.
+- **Some mistakes now throw** instead of giving a wrong result: a face box outside
+  the frame, a model of the wrong shape, NaN in a template, use after `dispose`.
 
 ## Limitations
 

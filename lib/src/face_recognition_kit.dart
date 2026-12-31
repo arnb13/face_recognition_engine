@@ -16,8 +16,8 @@ import 'ui/results.dart';
 ///   checks, and matches the face against embeddings you supply.
 ///
 /// Both flows are driven entirely by a [RecognitionConfig] (thresholds,
-/// liveness challenges, passive spoof gate). Make sure camera permissions are
-/// granted before calling these.
+/// liveness challenges, passive spoof gate). The camera plugin asks for
+/// permission on first use; if it is denied, the screen says so.
 class FaceRecognitionKit {
   FaceRecognitionKit._();
 

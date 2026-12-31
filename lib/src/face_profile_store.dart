@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
@@ -16,7 +17,7 @@ import 'face_recognition_util.dart';
 ///
 /// Every change re-reads the file, writes a new one and only then updates the
 /// in-memory profiles, so a change that fails (its future completes with the
-/// error) alters neither. Changes run one at a time, across all stores in the
+/// error) alters neither. Await a change before reading its effect. Changes run one at a time, across all stores in the
 /// isolate that use the same file.
 ///
 /// A file that is damaged, wholly or in part, is copied to `<fileName>.corrupt`
@@ -88,7 +89,9 @@ class FaceProfileStore {
     File file,
   ) async {
     final Uint8List bytes;
-    if (await file.exists()) {
+    // Synchronous, so that loading an absent file also completes inside widget
+    // tests, whose fake clock never runs real asynchronous I/O.
+    if (file.existsSync()) {
       bytes = await file.readAsBytes();
     } else {
       bytes = Uint8List(0);
@@ -145,9 +148,9 @@ class FaceProfileStore {
     if (segments.length < 2 || segments[segments.length - 2] != 'faces') {
       return path;
     }
-    if (await File(path).exists()) return path;
+    if (File(path).existsSync()) return path;
     final moved = '$facesDir/${segments.last}';
-    return await File(moved).exists() ? moved : path;
+    return File(moved).existsSync() ? moved : path;
   }
 
   /// A deep, unmodifiable copy, so callers cannot alter stored templates.
@@ -194,7 +197,8 @@ class FaceProfileStore {
   }
 
   /// Replaces the profile with the same id (or appends if not found) and
-  /// persists.
+  /// persists. A photo saved by [savePhoto] that the new profile no longer uses
+  /// is deleted.
   ///
   /// Throws [ArgumentError] if a template holds a NaN or infinite number.
   Future<void> update(FaceProfile profile) async {
@@ -232,8 +236,9 @@ class FaceProfileStore {
   /// Merges [newTemplates] (and optionally a new [photoPath]) into [existing],
   /// capping the template count, persists, and returns the updated profile.
   ///
-  /// The templates are added to those currently stored for that id, so merges
-  /// from an outdated [existing] do not undo each other. Throws [ArgumentError]
+  /// The templates are added to those currently stored for that id, and without
+  /// [photoPath] the stored photo is kept, so merges from an outdated [existing]
+  /// do not undo each other. Throws [ArgumentError]
   /// if a template holds a NaN or infinite number.
   Future<FaceProfile> mergeInto(
     FaceProfile existing, {
@@ -250,13 +255,20 @@ class FaceProfileStore {
       final capped = merged.length > maxTemplatesPerProfile
           ? merged.sublist(merged.length - maxTemplatesPerProfile)
           : merged;
-      updated = _frozen(base.copyWith(templates: capped));
+      updated = _frozen(
+        base.copyWith(
+          templates: capped,
+          photoPath: photoPath ?? (idx >= 0 ? profiles[idx].photoPath : null),
+        ),
+      );
       _put(profiles, updated);
     });
     return updated;
   }
 
-  /// Removes the profile with [id] (and deletes its photo file) and persists.
+  /// Removes the profile with [id] and persists, then deletes the file at its
+  /// `photoPath`, wherever that is, unless someone else still uses it. A photo
+  /// that cannot be deleted is left behind without an error.
   Future<void> removeById(String id) =>
       _change((profiles) => profiles.removeWhere((p) => p.id == id));
 
@@ -264,29 +276,84 @@ class FaceProfileStore {
   /// deletes the copies kept of damaged files.
   Future<void> clear() => _change((profiles) => profiles.clear(), erase: true);
 
-  /// Applies [change] to the stored profiles and persists the result. Photos of
-  /// people it removed are deleted once that has succeeded, and so are all
+  /// Applies [change] to the stored profiles and persists the result. Photos
+  /// nobody uses any more are deleted once that has succeeded, and so are all
   /// `.corrupt` copies when [erase] is set.
   Future<void> _change(
     void Function(List<FaceProfile> profiles) change, {
     bool erase = false,
-  }) => _enqueue((file) async {
-    final stored = await _read(file);
-    final next = [...stored.profiles];
-    change(next);
-    await _write(file, next, backUpFirst: stored.damaged && !erase);
-    _cache = next;
-    _loaded = true;
-    if (erase) await _deleteBackups(file);
+  }) {
+    final requestedAt = _photoClock;
+    return _enqueue((file) async {
+      final stored = await _read(file);
+      final next = [...stored.profiles];
+      change(next);
+      final damagedPhotos = erase
+          ? await _photosInDamagedFiles(file, damaged: stored.damaged)
+          : const <String>{};
+      await _write(file, next, backUpFirst: stored.damaged && !erase);
+      _cache = next;
+      _loaded = true;
+      // Photos go first: once the profiles are gone, a retry after a failure
+      // below could no longer find them.
+      _deleteUnusedPhotos(stored.profiles, next, file.parent, requestedAt);
+      damagedPhotos.forEach(_deletePhoto);
+      if (erase) await _deleteBackups(file);
+    });
+  }
 
-    final ids = {for (final p in next) p.id};
-    final photosInUse = {for (final p in next) p.photoPath};
-    for (final p in stored.profiles) {
-      if (!ids.contains(p.id) && !photosInUse.contains(p.photoPath)) {
-        _deletePhoto(p.photoPath);
+  /// Counts [savePhoto] calls, to tell a photo saved after a change was
+  /// requested from the one that the change makes obsolete.
+  static int _photoClock = 0;
+  static final Map<String, int> _photoSavedAt = {};
+
+  static void _deleteUnusedPhotos(
+    List<FaceProfile> before,
+    List<FaceProfile> after,
+    Directory documents,
+    int requestedAt,
+  ) {
+    final ids = {for (final p in after) p.id};
+    final inUse = {
+      for (final p in after)
+        if (p.photoPath.isNotEmpty) p.photoPath,
+    };
+    for (final p in before) {
+      final path = p.photoPath;
+      if (path.isEmpty || inUse.contains(path)) continue;
+      // The replaced photo of someone who stays is only ours to delete when it
+      // is in the folder [savePhoto] writes to.
+      if (ids.contains(p.id) &&
+          File(path).parent.path != '${documents.path}/faces') {
+        continue;
       }
+      if ((_photoSavedAt[path] ?? 0) > requestedAt) continue;
+      // On a case-insensitive disk "Bob.jpg" and "bob.jpg" are one file.
+      if (inUse.any(
+        (used) =>
+            used.toLowerCase() == path.toLowerCase() && _isSameFile(used, path),
+      )) {
+        continue;
+      }
+      _deletePhoto(path);
     }
-  });
+  }
+
+  static bool _isSameFile(String a, String b) {
+    try {
+      return FileSystemEntity.identicalSync(a, b);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// Forgets operations still pending on any store file.
+  ///
+  /// A widget test that ends without awaiting a store leaves its operation
+  /// pending for good, and later stores on the same file would wait for it. Call
+  /// this in `tearDown` if that affects your tests.
+  @visibleForTesting
+  static void resetPendingOperations() => _fileQueues.clear();
 
   /// Replaces [file] in one step, so a crash leaves the old or the new content.
   static Future<void> _write(
@@ -340,12 +407,62 @@ class FaceProfileStore {
     }
   }
 
-  static Future<void> _deleteBackups(File file) async {
-    for (int i = 0; ; i++) {
-      final backup = File('${file.path}.corrupt${i == 0 ? '' : '.$i'}');
-      if (!await backup.exists()) return;
-      await backup.delete();
+  /// Every copy of [file] made by [_backUp].
+  static List<File> _backupsOf(File file) {
+    final prefix = '${file.uri.pathSegments.last}.corrupt';
+    return [
+      for (final entity in file.parent.listSync())
+        if (entity is File)
+          if (entity.uri.pathSegments.last case final name
+              when name.startsWith(prefix) &&
+                  RegExp(r'^(\.\d+)?$').hasMatch(name.substring(prefix.length)))
+            entity,
+    ];
+  }
+
+  /// The photos in `faces/` that damaged files still name, although the people
+  /// they belong to can no longer be read.
+  static Future<Set<String>> _photosInDamagedFiles(
+    File file, {
+    required bool damaged,
+  }) async {
+    final facesDir = '${file.parent.path}/faces';
+    final photos = <String>{};
+    for (final source in [if (damaged) file, ..._backupsOf(file)]) {
+      try {
+        final text = utf8.decode(
+          await source.readAsBytes(),
+          allowMalformed: true,
+        );
+        for (final match in RegExp(
+          r'"photoPath"\s*:\s*("(?:[^"\\]|\\.)*")',
+        ).allMatches(text)) {
+          final path = await _currentPhotoPath(
+            jsonDecode(match[1]!) as String,
+            facesDir,
+          );
+          if (File(path).parent.path == facesDir) photos.add(path);
+        }
+      } on FileSystemException {
+        continue; // Deleting it will report the problem.
+      } on FormatException {
+        continue;
+      }
     }
+    return photos;
+  }
+
+  /// Deletes every copy made by [_backUp], then throws if one could not be.
+  static Future<void> _deleteBackups(File file) async {
+    FileSystemException? error;
+    for (final backup in _backupsOf(file)) {
+      try {
+        await backup.delete();
+      } on FileSystemException catch (e) {
+        error ??= e;
+      }
+    }
+    if (error != null) throw error;
   }
 
   static bool _sameBytes(Uint8List a, Uint8List b) {
@@ -365,7 +482,7 @@ class FaceProfileStore {
   }
 
   static final RegExp _unsafeInFileName = RegExp(
-    Platform.isWindows ? r'[/\\:*?"<>|\x00-\x1f]' : r'[/\\\x00-\x1f]',
+    Platform.isWindows ? r'[%/\\:*?"<>|\x00-\x1f]' : r'[%/\\\x00-\x1f]',
   );
 
   /// Saves [image] as a JPEG under the app's documents `faces/` folder and
@@ -382,6 +499,7 @@ class FaceProfileStore {
     final photo = await _fileInDocuments('faces/$name.jpg');
     if (!photo.parent.existsSync()) photo.parent.createSync(recursive: true);
     photo.writeAsBytesSync(img.encodeJpg(image, quality: 90));
+    _photoSavedAt[photo.path] = ++_photoClock;
     return photo.path;
   }
 

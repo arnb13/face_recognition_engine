@@ -68,6 +68,22 @@ class AnalyzedFrame {
   }
 }
 
+/// Passes camera frames on until [onImage] is cleared.
+///
+/// The camera plugin keeps the callback of a disposed camera until the next one
+/// streams. Given this instead, it doesn't keep the screen, and the faces it was
+/// matching against, in memory along with it.
+class FrameRelay {
+  /// Receives the frames.
+  void Function(CameraImage image)? onImage;
+
+  /// Creates a relay to [onImage].
+  FrameRelay(this.onImage);
+
+  /// Takes a frame from the camera.
+  void add(CameraImage image) => onImage?.call(image);
+}
+
 /// Owns the camera and the face detector for a screen: starts them, analyses
 /// one frame at a time, releases the camera while the app is in the background
 /// and starts it again afterwards.
@@ -86,8 +102,13 @@ class FaceCameraSession with WidgetsBindingObserver {
   /// Called with a message for the user when the camera can't be used.
   final ValueChanged<String> onError;
 
+  /// Whether a frame would be of any use now. While it isn't, frames are
+  /// dropped before the costly face detection.
+  final bool Function() wantsFrame;
+
   FaceCameraSession({
     required this.onFrame,
+    required this.wantsFrame,
     required this.onStarted,
     required this.onStopped,
     required this.onError,
@@ -102,15 +123,30 @@ class FaceCameraSession with WidgetsBindingObserver {
   );
 
   CameraController? _controller;
+  FrameRelay? _frames;
   CameraDescription? _camera;
   Future<void>? _analysis;
   bool _observing = false;
   bool _inBackground = false;
+  bool _ended = false;
   bool _disposed = false;
 
   // Bumped by every start and stop, so work begun before it can tell it is
   // out of date when an await returns.
   int _generation = 0;
+
+  // The platform side has a single camera and its dispose ignores which one was
+  // meant, so across all sessions a camera must be let go before the next one
+  // is created. Otherwise the late dispose closes the new camera.
+  static FaceCameraSession? _owner;
+  static Future<void>? _releasing;
+
+  /// Forgets the state shared between sessions, which a widget test that ends
+  /// with a camera open would pass on to the next.
+  static void resetForTest() {
+    _owner = null;
+    _releasing = null;
+  }
 
   /// The controller to preview, or null while the camera isn't running.
   CameraController? get controller =>
@@ -123,7 +159,7 @@ class FaceCameraSession with WidgetsBindingObserver {
 
   /// Opens the front camera (or the only one) and starts analysing.
   Future<void> start() async {
-    if (_disposed) return;
+    if (_disposed || _ended) return;
     if (!_observing) {
       _observing = true;
       WidgetsBinding.instance.addObserver(this);
@@ -157,16 +193,32 @@ class FaceCameraSession with WidgetsBindingObserver {
             ? ImageFormatGroup.bgra8888
             : ImageFormatGroup.nv21,
       );
+      while (_releasing != null || (_owner != null && _owner != this)) {
+        if (_owner != null && _owner != this) unawaited(_owner!._release());
+        await _releasing;
+        if (stale()) return;
+      }
+      _owner = this;
       _camera = camera;
       _controller = controller;
       await controller.initialize();
       if (stale()) return; // Whoever made it stale released the controller.
-      await controller.startImageStream((image) => _onImage(image, generation));
+      // Say it once: the controller keeps the error after a recovery.
+      String? reported;
+      controller.addListener(() {
+        final error = controller.value.errorDescription;
+        if (stale() || error == null || error == reported) return;
+        reported = error;
+        onError('Camera error: $error');
+      });
+      final frames = FrameRelay((image) => _onImage(image, generation));
+      _frames = frames;
+      await controller.startImageStream(frames.add);
       if (stale()) return;
       onStarted();
     } catch (e) {
       if (stale()) return;
-      unawaited(release());
+      unawaited(_release());
       onError(_describe(e));
     }
   }
@@ -188,6 +240,7 @@ class FaceCameraSession with WidgetsBindingObserver {
   void _onImage(CameraImage image, int generation) {
     // Drop frames that arrive while one is being analysed.
     if (_disposed || generation != _generation || _analysis != null) return;
+    if (!wantsFrame()) return;
     _analysis = _analyze(image, generation).whenComplete(() {
       _analysis = null;
     });
@@ -231,7 +284,7 @@ class FaceCameraSession with WidgetsBindingObserver {
       case AppLifecycleState.paused:
         if (_inBackground) return;
         _inBackground = true;
-        unawaited(release());
+        unawaited(_release());
         onStopped();
       case AppLifecycleState.resumed:
         if (!_inBackground) return;
@@ -245,20 +298,34 @@ class FaceCameraSession with WidgetsBindingObserver {
     }
   }
 
-  /// Releases the camera and completes once the platform has let go of it.
+  /// Releases the camera for good and completes once the platform has let go of
+  /// it. Returning to the foreground doesn't start it again.
   ///
   /// Await this before leaving with a result: the platform side has a single
   /// camera, so a late release would stop the one the next screen just opened.
-  Future<void> release() async {
+  Future<void> release() {
+    _ended = true;
+    return _release();
+  }
+
+  Future<void> _release() async {
     _generation++;
     final controller = _controller;
     _controller = null;
+    if (_owner == this) _owner = null;
+    if (controller == null) return _releasing;
+    final done = Completer<void>();
+    _releasing = done.future;
+    _frames?.onImage = null;
+    _frames = null;
     try {
       // Waits for a pending initialize by itself.
-      await controller?.dispose();
+      await controller.dispose();
     } catch (_) {
       // Of no use to anyone once the camera is being let go.
     }
+    _releasing = null;
+    done.complete();
   }
 
   /// Releases the camera and the detector.

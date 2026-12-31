@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 /// One enrolled person: a name, an optional saved face photo and one or more
 /// angle embeddings ("templates") used for matching.
 class FaceProfile {
@@ -35,6 +37,26 @@ class FaceProfile {
       templates: templates ?? this.templates,
     );
   }
+
+  /// Whether [other] has the same id, name, photo path and templates.
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! FaceProfile ||
+        other.id != id ||
+        other.name != name ||
+        other.photoPath != photoPath ||
+        other.templates.length != templates.length) {
+      return false;
+    }
+    for (int i = 0; i < templates.length; i++) {
+      if (!listEquals(templates[i], other.templates[i])) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(id, name, photoPath, templates.length);
 
   /// Converts to a map for `jsonEncode`, which throws if a template holds a NaN
   /// or infinite number.

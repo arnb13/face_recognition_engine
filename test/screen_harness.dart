@@ -199,7 +199,7 @@ List<double> unitVector(int axis) => _unit(axis);
 
 /// Everything the screens touch outside Dart, faked.
 class Harness {
-  final FakeCamera camera = FakeCamera();
+  FakeCamera camera = FakeCamera();
   final FakeInterpreter interpreter = FakeInterpreter();
 
   /// ML Kit's answer to the next frames.
@@ -219,6 +219,7 @@ class Harness {
 
   void install() {
     CameraPlatform.instance = camera;
+    FaceCameraSession.resetForTest();
     createRecognizer = (_) async {
       await loading?.future;
       return FaceRecognizer.withInterpreter(interpreter);

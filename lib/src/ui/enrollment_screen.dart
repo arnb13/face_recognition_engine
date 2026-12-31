@@ -36,6 +36,9 @@ class _PoseStep {
 /// Walks the user through a few head poses and captures one face embedding per
 /// pose, then pops with an [EnrollmentResult]. Pops with null if dismissed.
 /// Prefer launching it via `FaceRecognitionKit.enroll`.
+///
+/// Being popped is how it returns, so push it on a route: as the only page of an
+/// app it would leave nothing on screen.
 class EnrollmentScreen extends StatefulWidget {
   /// Number of poses and the face-size quality gate.
   final RecognitionConfig config;
@@ -113,6 +116,7 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
 
   late final FaceCameraSession _session = FaceCameraSession(
     onFrame: _onFrame,
+    wantsFrame: _wantsFrame,
     onStarted: _onCameraStarted,
     onStopped: _onCameraStopped,
     onError: _onError,
@@ -191,8 +195,10 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   /// would close the caller's screen instead.
   bool get _isCurrent => ModalRoute.of(context)?.isCurrent ?? true;
 
+  bool _wantsFrame() => mounted && !_done && _isCurrent;
+
   Future<void> _onFrame(AnalyzedFrame frame) async {
-    if (!mounted || _done || !_isCurrent) return;
+    if (!_wantsFrame()) return;
 
     final face = frame.face;
     setState(() {
@@ -255,14 +261,19 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
 
   Future<void> _finish() async {
     await _session.release();
-    if (!mounted || !_isCurrent) return;
+    if (!mounted) return;
     final photo = _photoImage;
-    Navigator.of(context).pop(
-      EnrollmentResult(
-        templates: List<List<double>>.of(_collected),
-        photoJpg: photo == null ? null : img.encodeJpg(photo, quality: 90),
-      ),
+    final result = EnrollmentResult(
+      templates: List<List<double>>.of(_collected),
+      photoJpg: photo == null ? null : img.encodeJpg(photo, quality: 90),
     );
+    final route = ModalRoute.of(context);
+    if (route == null || route.isCurrent) {
+      Navigator.of(context).pop(result);
+    } else if (route.isActive) {
+      // A dialog or page of the host's is on top; leave that open.
+      Navigator.of(context).removeRoute(route, result);
+    }
   }
 
   /// A roomy (margin-padded) square crop around [box], resized for a thumbnail.
@@ -341,7 +352,12 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (!_done)
-                Icon(_steps[_stepIndex].icon, color: Colors.white, size: 40),
+                Icon(
+                  _steps[_stepIndex].icon,
+                  color: Colors.white,
+                  size: 40,
+                  textDirection: TextDirection.ltr,
+                ),
               const SizedBox(height: 8),
               StatusPill(
                 '${_collected.length}/${_steps.length}  •  $_status',

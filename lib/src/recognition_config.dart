@@ -156,6 +156,8 @@ class RecognitionConfig {
   ///
   /// Never throws: a value that is missing, of the wrong type or outside its
   /// meaningful range (for example a probability above 1) gets its default.
+  /// [matchThreshold] and [spoofLiveThreshold] may exceed 1, which accepts
+  /// nobody: falling back to the default there would loosen the check.
   factory RecognitionConfig.fromJson(Map<String, dynamic> json) {
     const d = RecognitionConfig();
     double dbl(String k, double fallback, {double min = 0, double max = 1}) {
@@ -174,7 +176,12 @@ class RecognitionConfig {
     }
 
     return RecognitionConfig(
-      matchThreshold: dbl('matchThreshold', d.matchThreshold, min: -1),
+      matchThreshold: dbl(
+        'matchThreshold',
+        d.matchThreshold,
+        min: -1,
+        max: double.maxFinite,
+      ),
       enrollSamples: intg('enrollSamples', d.enrollSamples),
       minFaceWidthFraction: dbl('minFaceWidthFraction', d.minFaceWidthFraction),
       livenessEnabled: bln('livenessEnabled', d.livenessEnabled),
@@ -192,7 +199,11 @@ class RecognitionConfig {
       smileThreshold: dbl('smileThreshold', d.smileThreshold),
       livenessTimeoutSec: intg('livenessTimeoutSec', d.livenessTimeoutSec),
       passiveSpoofEnabled: bln('passiveSpoofEnabled', d.passiveSpoofEnabled),
-      spoofLiveThreshold: dbl('spoofLiveThreshold', d.spoofLiveThreshold),
+      spoofLiveThreshold: dbl(
+        'spoofLiveThreshold',
+        d.spoofLiveThreshold,
+        max: double.maxFinite,
+      ),
     );
   }
 }

@@ -17,8 +17,10 @@ import 'package:flutter_litert/flutter_litert.dart';
 /// file to **your app's** assets, declare it in your app `pubspec.yaml`, and
 /// pass its key as [modelAsset]. The model-specific knobs below (input size,
 /// normalization, output layout, the "live" class index) all depend on the
-/// model you ship — the defaults match a common 80×80 / 3-class (print, live,
-/// replay) MiniFASNet export.
+/// model you ship — the defaults match the size and classes of a common
+/// 80×80 / 3-class (print, live, replay) MiniFASNet export. Check the input your
+/// model was trained on too: this class always feeds RGB, by default in the
+/// range 0 to 1, whereas the original project trains on BGR from 0 to 255.
 ///
 /// The detector fails *open*: if the model is missing or unsuitable, or
 /// inference fails, [liveProbability] returns `null` and the caller skips the
@@ -38,7 +40,8 @@ class SpoofDetector {
   /// Number of output classes (2 = live/spoof, 3 = print/live/replay).
   final int numClasses;
 
-  /// Index of the "live/real" class within the output vector.
+  /// Index of the "live/real" class within the output vector. Ignored when
+  /// [numClasses] is 1.
   final int liveIndex;
 
   /// Whether to apply softmax to the raw outputs before reading [liveIndex].
@@ -46,7 +49,7 @@ class SpoofDetector {
   final bool applySoftmax;
 
   /// Per-channel input normalization: `value = pixel / 255 * scale - shift`.
-  /// Defaults give the [0,1] range. For [-1,1] use scale 2, shift 1.
+  /// Defaults give the range 0 to 1. For -1 to 1 use scale 2, shift 1.
   final double normScale;
 
   /// Subtracted after scaling; see [normScale].
@@ -126,7 +129,10 @@ class SpoofDetector {
     }
   }
 
-  bool get _hasValidLiveIndex => liveIndex >= 0 && liveIndex < numClasses;
+  /// A model with one output has only one possible live score.
+  int get _index => numClasses == 1 ? 0 : liveIndex;
+
+  bool get _hasValidLiveIndex => _index >= 0 && _index < numClasses;
 
   void _checkNotDisposed() {
     if (_disposed) {
@@ -155,7 +161,7 @@ class SpoofDetector {
       );
       if (raw.any((s) => !s.isFinite)) return null;
       final scores = applySoftmax ? _softmax(raw) : raw;
-      return scores[liveIndex].clamp(0.0, 1.0);
+      return scores[_index].clamp(0.0, 1.0);
     } catch (_) {
       return null;
     }

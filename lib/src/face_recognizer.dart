@@ -43,7 +43,7 @@ class RecognitionResult {
 /// needs: turn a camera frame + face rectangle into an embedding, and identify
 /// an embedding against enrolled [FaceProfile]s. Face *detection* (finding the
 /// rectangle) is left to your app — typically via `google_mlkit_face_detection`
-/// — so this package stays detector-agnostic.
+/// — so this class works with any detector.
 ///
 /// ```dart
 /// // One of modelAsset / modelBytes is required — no model is bundled.

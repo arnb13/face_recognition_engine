@@ -148,10 +148,13 @@ class FaceRecognitionUtil {
   /// frame's platform pixel format: NV21 on Android, BGRA8888 on iOS.
   ///
   /// Returns null for any other format, and for a frame whose buffer is too
-  /// short for its size, so callers can skip the frame instead
-  /// of feeding the model mis-decoded pixels. Note the returned image is in the
-  /// sensor's orientation — rotate it (as the bundled screens do) before
-  /// cropping with a box from an upright-oriented detector.
+  /// short for its size, so callers can skip the frame instead of feeding the
+  /// model mis-decoded pixels.
+  ///
+  /// The returned image is not rotated. Android frames are in the sensor's
+  /// orientation: rotate them upright before cropping with a box from an
+  /// upright-oriented detector. On iOS the camera plugin has already rotated
+  /// the frame, so do not rotate it again.
   static img.Image? cameraImageToImage(CameraImage image) {
     if (image.planes.isEmpty) return null;
 
@@ -262,7 +265,7 @@ class FaceRecognitionUtil {
       'The model must map a [1, $faceSize, $faceSize, 3] float input to a '
       '[1, $embeddingLength] float embedding.';
 
-  /// Cosine similarity between two equal-length vectors, in [-1, 1].
+  /// Cosine similarity between two equal-length vectors, in `[-1, 1]`.
   ///
   /// Never NaN: vectors that cannot be compared (different lengths, empty,
   /// all zero, or with non-finite values) score -1.

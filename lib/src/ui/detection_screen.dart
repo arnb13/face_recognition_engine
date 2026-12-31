@@ -21,6 +21,9 @@ import 'screen_scaffold.dart';
 /// matches the live face against [candidates]. Pops with a [DetectionResult] on
 /// a confirmed match, or null if cancelled / liveness failed. Prefer launching
 /// it via `FaceRecognitionKit.detect`.
+///
+/// Being popped is how it returns, so push it on a route: as the only page of an
+/// app it would leave nothing on screen.
 class DetectionScreen extends StatefulWidget {
   /// The enrolled people to match against.
   final List<FaceProfile> candidates;
@@ -70,6 +73,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   late final RecognitionConfig _cfg = widget.config;
   late final FaceCameraSession _session = FaceCameraSession(
     onFrame: _onFrame,
+    wantsFrame: _wantsFrame,
     onStarted: _onCameraStarted,
     onStopped: _onCameraStopped,
     onError: _onError,
@@ -103,6 +107,9 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
   bool _matched = false;
   bool _failed = false;
+
+  /// An error that arrived while the failure dialog was up, shown on Retry.
+  String? _heldError;
   String _status = 'Initializing camera...';
 
   Rect? _faceRect;
@@ -164,6 +171,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   void _onCameraStarted() {
     setState(() {
       _failed = false;
+      _heldError = null;
       _status = _idleStatus;
     });
   }
@@ -177,7 +185,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
   }
 
   void _onError(String message) {
-    if (!mounted || _matched || _livenessFailed) return;
+    if (!mounted || _matched) return;
+    if (_livenessFailed) {
+      _heldError = message;
+      return;
+    }
     setState(() {
       _failed = true;
       _status = message;
@@ -189,8 +201,16 @@ class _DetectionScreenState extends State<DetectionScreen> {
   /// would close the caller's screen instead.
   bool get _isCurrent => ModalRoute.of(context)?.isCurrent ?? true;
 
+  bool _wantsFrame() {
+    if (!mounted || _matched || _livenessFailed) return false;
+    if (_isCurrent) return true;
+    // Nobody can follow the prompt under another route.
+    _livenessStart = null;
+    return false;
+  }
+
   Future<void> _onFrame(AnalyzedFrame frame) async {
-    if (!mounted || _matched || _livenessFailed || !_isCurrent) return;
+    if (!_wantsFrame()) return;
 
     final face = frame.face;
     setState(() {
@@ -203,7 +223,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
     if (!_livenessPassed) {
       if (_livenessTimedOut) {
-        await _onLivenessFailed();
+        unawaited(_onLivenessFailed());
         return;
       }
       if (face != null) _updateLiveness(face, frame.yaw);
@@ -258,7 +278,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
     _missedFrames = 0;
     final id = face.trackingId;
-    if (id != null && _trackingId != null && id != _trackingId) {
+    if (id != null && id != _trackingId) {
       _restartFor(id);
     }
     _trackingId = id ?? _trackingId;
@@ -301,20 +321,21 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
 
     // A turn and a smile both have to be seen happening: a still photo of a
-    // smiling person would pass a check on a single frame.
+    // smiling person would pass a check on a single frame. Starting from half
+    // the threshold keeps noise around it from looking like a change.
     if (_requireHeadTurn && !_headTurnDone && yaw != null) {
-      if (yaw.abs() < _cfg.headTurnThreshold) {
+      if (yaw.abs() < _cfg.headTurnThreshold / 2) {
         _headStraightSeen = true;
-      } else if (_headStraightSeen) {
+      } else if (yaw.abs() >= _cfg.headTurnThreshold && _headStraightSeen) {
         _headTurnDone = true;
       }
     }
 
     final smile = face.smilingProbability;
     if (_requireSmile && !_smileDone && smile != null) {
-      if (smile < _cfg.smileThreshold) {
+      if (smile < _cfg.smileThreshold / 2) {
         _neutralMouthSeen = true;
-      } else if (_neutralMouthSeen) {
+      } else if (smile >= _cfg.smileThreshold && _neutralMouthSeen) {
         _smileDone = true;
       }
     }
@@ -358,6 +379,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
       barrierDismissible: false,
       builder: (ctx) => MaterialLocalizationsFallback(
         child: AlertDialog(
+          scrollable: true,
           icon: const Icon(Icons.gpp_bad, color: Colors.red, size: 40),
           title: const Text('Liveness Failed'),
           content: const Text(
@@ -386,7 +408,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
     setState(() {
       _livenessFailed = false;
       _startAttempt();
-      _status = _idleStatus;
+      _failed = _heldError != null;
+      _status = _heldError ?? _idleStatus;
     });
   }
 
@@ -438,7 +461,14 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
   Future<void> _leave(DetectionResult? result) async {
     await _session.release();
-    if (mounted && _isCurrent) Navigator.of(context).pop(result);
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || route.isCurrent) {
+      Navigator.of(context).pop(result);
+    } else if (route.isActive) {
+      // A dialog or page of the host's is on top; leave that open.
+      Navigator.of(context).removeRoute(route, result);
+    }
   }
 
   @override

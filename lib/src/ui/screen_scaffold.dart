@@ -22,10 +22,26 @@ class MaterialLocalizationsFallback extends StatelessWidget {
     }
     return Localizations.override(
       context: context,
-      delegates: const [DefaultMaterialLocalizations.delegate],
+      delegates: const [_AnyLocaleDelegate()],
       child: child,
     );
   }
+}
+
+/// English strings for every locale: the default delegate supports only `en`,
+/// and is ignored, leaving no localizations at all, in any other.
+class _AnyLocaleDelegate extends LocalizationsDelegate<MaterialLocalizations> {
+  const _AnyLocaleDelegate();
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<MaterialLocalizations> load(Locale locale) =>
+      DefaultMaterialLocalizations.load(locale);
+
+  @override
+  bool shouldReload(_AnyLocaleDelegate old) => false;
 }
 
 /// The frame both camera screens share: title bar, preview with an overlay,
@@ -102,12 +118,15 @@ class StatusPill extends StatelessWidget {
       color: Colors.black54,
       borderRadius: BorderRadius.circular(20),
     ),
-    child: Text(
-      text,
-      textAlign: TextAlign.center,
-      style: TextStyle(
-        color: success ? Colors.green : Colors.white,
-        fontWeight: FontWeight.w600,
+    child: Semantics(
+      liveRegion: true,
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: success ? Colors.green : Colors.white,
+          fontWeight: FontWeight.w600,
+        ),
       ),
     ),
   );
