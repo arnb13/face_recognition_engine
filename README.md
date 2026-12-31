@@ -57,7 +57,7 @@ redistributing weights of uncertain provenance. See
 
 ```yaml
 dependencies:
-  face_recognition_engine: ^1.1.0
+  face_recognition_engine: ^1.1.1
 ```
 
 ### Requirements
@@ -76,6 +76,15 @@ This package uses the camera, ML Kit and TensorFlow Lite. Follow the platform
 setup for [`camera`](https://pub.dev/packages/camera#installation) and
 [`tflite_flutter`](https://pub.dev/packages/tflite_flutter#installation) — most
 importantly camera permissions in `AndroidManifest.xml` / `Info.plist`.
+
+#### Android: release builds
+
+Create `android/app/proguard-rules.pro` with this line. Without it, face
+detection works in debug but fails in release builds:
+
+```
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
+```
 
 #### Android: JVM target mismatch
 

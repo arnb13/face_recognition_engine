@@ -1,3 +1,12 @@
+## 1.1.1
+
+- Fixed everyone already enrolled being erased when `FaceProfileStore` was changed before `load()`, and by overlapping changes.
+- A damaged store file is copied to `<fileName>.corrupt` before it is replaced, and its readable entries are kept. `clear()` deletes these copies.
+- A store file that can't be read is no longer overwritten: changes throw instead.
+- `savePhoto` can no longer write outside the `faces/` folder when an id contains `/` or `\`.
+- Documented the ProGuard rule that Android release builds need for ML Kit to find faces, and added it to the example.
+- Liveness bypasses with still photos and sideways iOS frames are only fixed in 2.0.0.
+
 ## 1.1.0
 
 Minor rather than patch: the dependency and SDK floors below are breaking for
