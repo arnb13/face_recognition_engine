@@ -18,6 +18,10 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+  errors:
+    # 1.x stays on package:flutter/material.dart, which newer SDKs deprecate,
+    # for apps that have not moved to material_ui. 2.x is where that changes.
+    deprecated_member_use: ignore
 
 linter:
   # The lint rules applied to this project can be customized in the

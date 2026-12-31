@@ -1,5 +1,14 @@
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  exclude:
+    - build/**
+    - example/build/**
+  errors:
+    # 1.x stays on package:flutter/material.dart, which newer SDKs deprecate,
+    # for apps that have not moved to material_ui. 2.x is where that changes.
+    deprecated_member_use: ignore
+
 linter:
   rules:
     public_member_api_docs: false
