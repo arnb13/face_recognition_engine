@@ -27,8 +27,11 @@ class RecognitionResult {
   });
 
   /// A result representing "no match".
-  static const RecognitionResult none =
-      RecognitionResult(profile: null, similarity: -1, matched: false);
+  static const RecognitionResult none = RecognitionResult(
+    profile: null,
+    similarity: -1,
+    matched: false,
+  );
 }
 
 /// High-level face recognition engine.
@@ -72,7 +75,8 @@ class FaceRecognizer {
   }) async {
     if (modelBytes == null && modelAsset == null) {
       throw ArgumentError(
-          'Provide either modelAsset or modelBytes — no model is bundled.');
+        'Provide either modelAsset or modelBytes — no model is bundled.',
+      );
     }
     final interpreter = modelBytes != null
         ? Interpreter.fromBuffer(modelBytes, options: options)
@@ -106,8 +110,9 @@ class FaceRecognizer {
     final frame = FaceRecognitionUtil.cameraImageToImage(image);
     if (frame == null) {
       throw UnsupportedError(
-          'Unsupported camera frame format (raw ${image.format.raw}). Decode '
-          'the frame yourself and call embedFrame instead.');
+        'Unsupported camera frame format (raw ${image.format.raw}). Decode '
+        'the frame yourself and call embedFrame instead.',
+      );
     }
     return embedFrame(frame, box);
   }

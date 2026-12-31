@@ -35,11 +35,11 @@ class FaceProfile {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'photoPath': photoPath,
-        'templates': templates,
-      };
+    'id': id,
+    'name': name,
+    'photoPath': photoPath,
+    'templates': templates,
+  };
 
   factory FaceProfile.fromJson(Map<String, dynamic> json) {
     final rawTemplates = (json['templates'] as List?) ?? const [];
@@ -48,8 +48,10 @@ class FaceProfile {
       name: (json['name'] as String?) ?? 'Unknown',
       photoPath: (json['photoPath'] as String?) ?? '',
       templates: rawTemplates
-          .map<List<double>>((e) =>
-              (e as List).map<double>((n) => (n as num).toDouble()).toList())
+          .map<List<double>>(
+            (e) =>
+                (e as List).map<double>((n) => (n as num).toDouble()).toList(),
+          )
           .toList(),
     );
   }

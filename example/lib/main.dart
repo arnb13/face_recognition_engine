@@ -56,14 +56,18 @@ class _HomePageState extends State<HomePage> {
       setState(() => _log = 'Enrollment cancelled.');
       return;
     }
-    _people.add(FaceProfile(
-      id: 'p${_people.length + 1}',
-      name: 'Person ${_people.length + 1}',
-      photoPath: '', // could persist result.photoJpg and store the path
-      templates: result.templates,
-    ));
-    setState(() => _log =
-        'Enrolled Person ${_people.length} with ${result.templates.length} angles.');
+    _people.add(
+      FaceProfile(
+        id: 'p${_people.length + 1}',
+        name: 'Person ${_people.length + 1}',
+        photoPath: '', // could persist result.photoJpg and store the path
+        templates: result.templates,
+      ),
+    );
+    setState(
+      () => _log =
+          'Enrolled Person ${_people.length} with ${result.templates.length} angles.',
+    );
   }
 
   Future<void> _detect() async {
@@ -77,10 +81,12 @@ class _HomePageState extends State<HomePage> {
       config: _config,
       modelAsset: _modelAsset,
     );
-    setState(() => _log = result == null
-        ? 'No match / cancelled.'
-        : 'Matched ${result.profile.name} '
-            '(${(result.similarity * 100).toStringAsFixed(1)}%)');
+    setState(
+      () => _log = result == null
+          ? 'No match / cancelled.'
+          : 'Matched ${result.profile.name} '
+                '(${(result.similarity * 100).toStringAsFixed(1)}%)',
+    );
   }
 
   @override

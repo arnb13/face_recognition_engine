@@ -90,8 +90,11 @@ class SpoofDetector {
     if (interpreter == null || !_loaded) return null;
     try {
       final img.Image crop = _marginCrop(frame, faceBox, cropScale);
-      final img.Image resized =
-          img.copyResize(crop, width: inputSize, height: inputSize);
+      final img.Image resized = img.copyResize(
+        crop,
+        width: inputSize,
+        height: inputSize,
+      );
 
       final input = _toInputTensor(resized);
       final output = List.generate(1, (_) => List.filled(numClasses, 0.0));

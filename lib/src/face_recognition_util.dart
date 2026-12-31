@@ -50,8 +50,10 @@ class FaceRecognitionUtil {
         final int u = (bytes[uvIndex + 1] & 0xff) - 128;
 
         final int r = (yVal + 1.370705 * v).round().clamp(0, 255);
-        final int g =
-            (yVal - 0.337633 * u - 0.698001 * v).round().clamp(0, 255);
+        final int g = (yVal - 0.337633 * u - 0.698001 * v).round().clamp(
+          0,
+          255,
+        );
         final int b = (yVal + 1.732446 * u).round().clamp(0, 255);
 
         out.setPixelRgb(x, y, r, g, b);
@@ -145,8 +147,9 @@ class FaceRecognitionUtil {
   /// Runs [interpreter] on a [faceSize]x[faceSize] [image] and returns the
   /// embedding vector.
   static List<double> embed(Interpreter interpreter, img.Image image) {
-    final input =
-        imageToByteListFloat32(image).reshape([1, faceSize, faceSize, 3]);
+    final input = imageToByteListFloat32(
+      image,
+    ).reshape([1, faceSize, faceSize, 3]);
     final output = List.generate(1, (_) => List.filled(embeddingLength, 0.0));
     interpreter.run(input, output);
     return output[0].map((e) => e.toDouble()).toList();

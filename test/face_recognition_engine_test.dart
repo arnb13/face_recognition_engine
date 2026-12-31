@@ -119,12 +119,14 @@ void main() {
           bytes[i + 3] = 0xff; // A
         }
       }
-      return CameraImage.fromPlatformInterface(CameraImageData(
-        format: CameraImageFormat(group, raw: raw),
-        width: width,
-        height: height,
-        planes: [CameraImagePlane(bytes: bytes, bytesPerRow: stride)],
-      ));
+      return CameraImage.fromPlatformInterface(
+        CameraImageData(
+          format: CameraImageFormat(group, raw: raw),
+          width: width,
+          height: height,
+          planes: [CameraImagePlane(bytes: bytes, bytesPerRow: stride)],
+        ),
+      );
     }
 
     test('maps BGRA bytes to the right RGB channels', () {
@@ -145,15 +147,10 @@ void main() {
     });
 
     test('honours row padding via bytesPerRow', () {
-      final image = bgraImage(
-        2,
-        2,
-        [
-          [0x102030, 0x405060],
-          [0x708090, 0xA0B0C0],
-        ],
-        padding: 12,
-      );
+      final image = bgraImage(2, 2, [
+        [0x102030, 0x405060],
+        [0x708090, 0xA0B0C0],
+      ], padding: 12);
       final out = FaceRecognitionUtil.bgra8888ToImage(image);
 
       final bottomRight = out.getPixel(1, 1);
@@ -163,15 +160,17 @@ void main() {
 
   group('FaceRecognitionUtil.cameraImageToImage', () {
     CameraImage frame(int raw, ImageFormatGroup group, {int planes = 1}) {
-      return CameraImage.fromPlatformInterface(CameraImageData(
-        format: CameraImageFormat(group, raw: raw),
-        width: 1,
-        height: 1,
-        planes: [
-          for (int i = 0; i < planes; i++)
-            CameraImagePlane(bytes: Uint8List(8), bytesPerRow: 4),
-        ],
-      ));
+      return CameraImage.fromPlatformInterface(
+        CameraImageData(
+          format: CameraImageFormat(group, raw: raw),
+          width: 1,
+          height: 1,
+          planes: [
+            for (int i = 0; i < planes; i++)
+              CameraImagePlane(bytes: Uint8List(8), bytesPerRow: 4),
+          ],
+        ),
+      );
     }
 
     test('decodes BGRA8888 by raw format', () {
@@ -206,8 +205,11 @@ void main() {
 
     test('returns null when there are no planes', () {
       final out = FaceRecognitionUtil.cameraImageToImage(
-        frame(FaceRecognitionUtil.rawFormatBgra8888, ImageFormatGroup.bgra8888,
-            planes: 0),
+        frame(
+          FaceRecognitionUtil.rawFormatBgra8888,
+          ImageFormatGroup.bgra8888,
+          planes: 0,
+        ),
       );
       expect(out, isNull);
     });
