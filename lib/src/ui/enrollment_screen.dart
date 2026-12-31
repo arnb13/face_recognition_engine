@@ -1,17 +1,17 @@
-import 'dart:io';
+import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:camera/camera.dart';
-import 'package:flutter/material.dart';
-import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:image/image.dart' as img;
+import 'package:material_ui/material_ui.dart';
 
 import '../face_recognition_util.dart';
 import '../face_recognizer.dart';
 import '../recognition_config.dart';
-import 'camera_utils.dart';
+import 'face_camera_session.dart';
 import 'face_overlay_painter.dart';
 import 'results.dart';
+import 'screen_scaffold.dart';
 
 /// One angle the user is guided to present during enrollment.
 class _PoseStep {
@@ -37,16 +37,28 @@ class _PoseStep {
 /// Walks the user through a few head poses and captures one face embedding per
 /// pose, then pops with an [EnrollmentResult]. Pops with null if dismissed.
 /// Prefer launching it via `FaceRecognitionKit.enroll`.
+///
+/// Being popped is how it returns, so push it on a route: as the only page of an
+/// app it would leave nothing on screen.
 class EnrollmentScreen extends StatefulWidget {
+  /// Number of poses and the face-size quality gate.
   final RecognitionConfig config;
 
   /// Asset key of the MobileFaceNet model (declared in your app's pubspec), or
   /// supply [modelBytes] instead. One of the two is required.
   final String? modelAsset;
+
+  /// The MobileFaceNet model's bytes. Takes precedence over [modelAsset].
   final Uint8List? modelBytes;
+
+  /// Title shown in the app bar.
   final String title;
+
+  /// Colour of the title, icons and face box. Defaults to the `material_ui`
+  /// theme's primary colour, so pass it when your app uses another theme.
   final Color? accentColor;
 
+  /// Creates the guided enrollment screen.
   const EnrollmentScreen({
     super.key,
     this.config = const RecognitionConfig(),
@@ -69,222 +81,305 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   // Frames the pose must hold before capture, to avoid a blurry in-between shot.
   static const int _requiredStableFrames = 5;
 
+  // Similarity to the front view already captured below which a front view is of
+  // someone else. Far below what recognition needs, so that nobody is taken for
+  // a stranger who could have been recognised later.
+  static const double _strangerSimilarity = 0.5;
+
   static final List<_PoseStep> _allSteps = [
-    _PoseStep('Look straight ahead', 'the front view', Icons.face,
-        (yaw, pitch) => yaw.abs() < 8 && pitch.abs() < 12),
-    // Front camera is mirrored, so a turn to the user's right yields a negative
-    // yaw (and vice-versa). Map prompts to the user's real direction.
-    _PoseStep('Turn your head right', 'the right profile', Icons.arrow_forward,
-        (yaw, pitch) => yaw <= -_yawTarget),
-    _PoseStep('Turn your head left', 'the left profile', Icons.arrow_back,
-        (yaw, pitch) => yaw >= _yawTarget),
-    _PoseStep('Tilt your head up', 'the upward tilt', Icons.arrow_upward,
-        (yaw, pitch) => pitch >= _pitchTarget),
-    _PoseStep('Tilt your head down', 'the downward tilt', Icons.arrow_downward,
-        (yaw, pitch) => pitch <= -_pitchTarget),
+    _PoseStep(
+      'Look straight ahead',
+      'the front view',
+      Icons.face,
+      (yaw, pitch) => yaw.abs() < 8 && pitch.abs() < 12,
+    ),
+    // AnalyzedFrame.yaw is negative when the user turns to their own right.
+    _PoseStep(
+      'Turn your head right',
+      'the right profile',
+      Icons.arrow_forward,
+      (yaw, pitch) => yaw <= -_yawTarget,
+    ),
+    _PoseStep(
+      'Turn your head left',
+      'the left profile',
+      Icons.arrow_back,
+      (yaw, pitch) => yaw >= _yawTarget,
+    ),
+    _PoseStep(
+      'Tilt your head up',
+      'the upward tilt',
+      Icons.arrow_upward,
+      (yaw, pitch) => pitch >= _pitchTarget,
+    ),
+    _PoseStep(
+      'Tilt your head down',
+      'the downward tilt',
+      Icons.arrow_downward,
+      (yaw, pitch) => pitch <= -_pitchTarget,
+    ),
   ];
 
-  CameraController? _controller;
-  CameraDescription? _camera;
-  FaceRecognizer? _recognizer;
-
-  final FaceDetector _faceDetector = FaceDetector(
-    options: FaceDetectorOptions(
-      performanceMode: FaceDetectorMode.fast,
-      enableClassification: true,
-      enableTracking: true,
-    ),
+  late final FaceCameraSession _session = FaceCameraSession(
+    onFrame: _onFrame,
+    wantsFrame: _wantsFrame,
+    isCurrent: () => _isCurrent,
+    onStarted: _onCameraStarted,
+    onStopped: _onCameraStopped,
+    onError: _onError,
   );
 
+  FaceRecognizer? _recognizer;
   late final List<_PoseStep> _steps;
-  late final double _minFaceWidthFraction;
 
   final List<List<double>> _collected = [];
   img.Image? _photoImage;
   int _stepIndex = 0;
   int _stableFrames = 0;
+  int? _trackingId;
+
+  /// Whether someone else may have taken over since the last capture or check.
+  bool _personUnsure = false;
+  int _strangerFrames = 0;
   bool _flash = false;
 
-  bool _isBusy = false;
   bool _done = false;
+  bool _failed = false;
   String _status = 'Initializing camera...';
 
   Rect? _faceRect;
   Size _imageSize = Size.zero;
-  InputImageRotation _rotation = InputImageRotation.rotation0deg;
-  int _rotationDegrees = 0;
 
   @override
   void initState() {
     super.initState();
     final samples = widget.config.enrollSamples.clamp(1, _allSteps.length);
     _steps = _allSteps.take(samples).toList();
-    _minFaceWidthFraction = widget.config.minFaceWidthFraction;
-    _init();
+    unawaited(_init());
+  }
+
+  /// Finishes leaving once whatever covers this screen is gone.
+  VoidCallback? _leaveWhenCurrent;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_isCurrent) return;
+    _session.reclaim();
+    if (_leaveWhenCurrent case final leave?) {
+      _leaveWhenCurrent = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => leave());
+    }
   }
 
   Future<void> _init() async {
     try {
-      _recognizer = await FaceRecognizer.create(
-        config: widget.config,
-        modelAsset: widget.modelAsset,
-        modelBytes: widget.modelBytes,
+      final recognizer = await createRecognizer(
+        FaceRecognizerRequest(
+          modelAsset: widget.modelAsset,
+          modelBytes: widget.modelBytes,
+        ),
       );
-
-      final cameras = await availableCameras();
-      _camera = cameras.firstWhere(
-        (c) => c.lensDirection == CameraLensDirection.front,
-        orElse: () => cameras.first,
-      );
-
-      final controller = CameraController(
-        _camera!,
-        ResolutionPreset.medium,
-        enableAudio: false,
-        // NV21 on Android, BGRA8888 on iOS — the two layouts
-        // FaceRecognitionUtil.cameraImageToImage can decode.
-        imageFormatGroup: Platform.isIOS
-            ? ImageFormatGroup.bgra8888
-            : ImageFormatGroup.nv21,
-      );
-      _controller = controller;
-      await controller.initialize();
-      if (!mounted) return;
-
-      setState(() => _status = _steps.first.label);
-      await controller.startImageStream(_processFrame);
+      if (!mounted) {
+        recognizer.dispose();
+        return;
+      }
+      _recognizer = recognizer;
     } catch (e) {
-      if (mounted) setState(() => _status = 'Camera error: $e');
-    }
-  }
-
-  Future<void> _processFrame(CameraImage image) async {
-    if (_isBusy || _done || !mounted) return;
-    _isBusy = true;
-    try {
-      final input =
-          inputImageFromCameraImage(image, _controller!, _camera!);
-      if (input == null) return;
-      _rotationDegrees = input.rotationDegrees;
-
-      final faces = await _faceDetector.processImage(input.inputImage);
-      if (faces.isEmpty) {
-        _stableFrames = 0;
-        if (mounted) {
-          setState(() {
-            _faceRect = null;
-            _status = 'Position your face in the frame';
-          });
-        }
-        return;
-      }
-
-      final face = faces.first;
-      final frameSize = input.inputImage.metadata!.size;
-      if (mounted) {
-        setState(() {
-          _faceRect = face.boundingBox;
-          _imageSize = frameSize;
-          _rotation = input.inputImage.metadata!.rotation;
-        });
-      }
-
-      final faceWidthFraction = face.boundingBox.width / frameSize.width;
-      if (faceWidthFraction < _minFaceWidthFraction) {
-        _stableFrames = 0;
-        if (mounted) setState(() => _status = 'Move a bit closer');
-        return;
-      }
-
-      final step = _steps[_stepIndex];
-      final yaw = face.headEulerAngleY ?? 0;
-      final pitch = face.headEulerAngleX ?? 0;
-
-      if (step.matches(yaw, pitch)) {
-        _stableFrames++;
-        if (_stableFrames >= _requiredStableFrames) {
-          await _captureCurrentStep(image, face.boundingBox);
-        } else if (mounted) {
-          setState(() => _status = 'Hold still — capturing ${step.poseName}');
-        }
-      } else {
-        _stableFrames = 0;
-        if (mounted) setState(() => _status = step.label);
-      }
-    } catch (_) {
-    } finally {
-      _isBusy = false;
-    }
-  }
-
-  Future<void> _captureCurrentStep(CameraImage image, Rect box) async {
-    final recognizer = _recognizer;
-    if (recognizer == null) return;
-
-    final decoded = FaceRecognitionUtil.cameraImageToImage(image);
-    if (decoded == null) {
-      if (mounted) {
-        setState(() => _status = 'Unsupported camera frame format');
-      }
+      _onError('Could not load the model: $e');
       return;
     }
+    await _session.start();
+  }
 
-    img.Image frame = decoded;
-    if (_rotationDegrees != 0) {
-      frame = img.copyRotate(frame, angle: _rotationDegrees);
+  void _onCameraStarted() {
+    setState(() {
+      _failed = false;
+      _status = _steps[_stepIndex].label;
+    });
+  }
+
+  void _onCameraStopped() {
+    setState(() {
+      _faceRect = null;
+      _stableFrames = 0;
+      _personUnsure = true;
+      _strangerFrames = 0;
+    });
+  }
+
+  void _onError(String message) {
+    if (!mounted || _done) return;
+    setState(() {
+      _failed = true;
+      _stableFrames = 0;
+      _status = message;
+    });
+  }
+
+  /// Whether this screen is the one the user sees. It isn't once Back was
+  /// pressed, although it stays mounted until the transition ends; popping then
+  /// would close the caller's screen instead.
+  bool get _isCurrent => ModalRoute.of(context)?.isCurrent ?? true;
+
+  bool _wantsFrame() {
+    if (!mounted || _done) return false;
+    if (_isCurrent) return true;
+    // Nobody is watching who is in front of the camera meanwhile.
+    _personUnsure = true;
+    return false;
+  }
+
+  Future<void> _onFrame(AnalyzedFrame frame) async {
+    if (!_wantsFrame()) return;
+
+    final face = frame.face;
+    setState(() {
+      _failed = false;
+      _faceRect = face?.boundingBox;
+      _imageSize = frame.size;
+      if (face == null) {
+        _stableFrames = 0;
+        _personUnsure = true;
+        _status = 'Position your face in the frame';
+        return;
+      }
+      // Maybe someone else stepped in: their pose has to settle from the start.
+      if (face.trackingId != _trackingId) {
+        _stableFrames = 0;
+        _personUnsure = true;
+      }
+      _trackingId = face.trackingId;
+
+      if (frame.faceWidthFraction < widget.config.minFaceWidthFraction) {
+        _stableFrames = 0;
+        _status = 'Move a bit closer';
+        return;
+      }
+      final step = _steps[_stepIndex];
+      if (step.matches(frame.yaw ?? 0, face.headEulerAngleX ?? 0)) {
+        _stableFrames++;
+        _status = 'Hold still — capturing ${step.poseName}';
+      } else {
+        _stableFrames = 0;
+        _status = step.label;
+      }
+    });
+
+    if (_isStranger(frame)) {
+      setState(_startOver);
+    } else if (face != null && _stableFrames >= _requiredStableFrames) {
+      await _captureCurrentStep(frame, face.boundingBox);
     }
-    final embedding = recognizer.embedFrame(frame, box);
+  }
 
-    _collected.add(embedding);
-    _photoImage ??= _photoCrop(frame, box);
+  /// Whether someone other than the person being enrolled has held a front view.
+  ///
+  /// ML Kit may give the same person a new tracking id, and nothing published
+  /// says how similar a turned face is to its front view. So a new id alone
+  /// changes nothing, nobody is asked to do anything extra, and only front views
+  /// are compared.
+  bool _isStranger(AnalyzedFrame frame) {
+    if (!_personUnsure || _collected.isEmpty) return false;
+    final face = frame.face;
+    if (face == null ||
+        frame.faceWidthFraction < widget.config.minFaceWidthFraction ||
+        !_allSteps.first.matches(frame.yaw ?? 0, face.headEulerAngleX ?? 0)) {
+      _strangerFrames = 0;
+      return false;
+    }
+    final image = frame.decode();
+    if (image == null) return false;
+    final similarity = FaceRecognitionUtil.cosineSimilarity(
+      _recognizer!.embedFrame(image, face.boundingBox),
+      _collected.first,
+    );
+    if (similarity >= min(_strangerSimilarity, widget.config.matchThreshold)) {
+      _personUnsure = false;
+      _strangerFrames = 0;
+      return false;
+    }
+    // One poor frame proves nothing.
+    return ++_strangerFrames >= _requiredStableFrames;
+  }
+
+  void _startOver() {
+    _collected.clear();
+    _photoImage = null;
+    _stepIndex = 0;
+    _stableFrames = 0;
+    _personUnsure = false;
+    _strangerFrames = 0;
+    _status = _steps.first.label;
+  }
+
+  Future<void> _captureCurrentStep(AnalyzedFrame frame, Rect box) async {
+    final image = frame.decode();
+    if (image == null) {
+      _onError('Unsupported camera frame format.');
+      return;
+    }
+    _collected.add(_recognizer!.embedFrame(image, box));
+    _photoImage ??= _photoCrop(image, box);
     _stableFrames = 0;
 
-    if (mounted) setState(() => _flash = true);
-    await Future.delayed(const Duration(milliseconds: 350));
-    if (mounted) setState(() => _flash = false);
-
-    if (_stepIndex + 1 >= _steps.length) {
-      await _finish();
-    } else {
-      _stepIndex++;
-      if (mounted) setState(() => _status = _steps[_stepIndex].label);
-    }
+    setState(() => _flash = true);
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    if (!mounted) return;
+    setState(() {
+      _flash = false;
+      if (_stepIndex + 1 < _steps.length) {
+        _stepIndex++;
+        _status = _steps[_stepIndex].label;
+      } else {
+        _done = true;
+      }
+    });
+    if (_done) await _finish();
   }
 
   Future<void> _finish() async {
-    _done = true;
-    try {
-      await _controller?.stopImageStream();
-    } catch (_) {}
+    await _session.release();
     if (!mounted) return;
-
     final photo = _photoImage;
     final result = EnrollmentResult(
-      templates: List<List<double>>.from(_collected),
+      templates: List<List<double>>.of(_collected),
       photoJpg: photo == null ? null : img.encodeJpg(photo, quality: 90),
     );
-    Navigator.of(context).pop(result);
+    final route = ModalRoute.of(context);
+    if (route == null || route.isCurrent) {
+      Navigator.of(context).pop(result);
+    } else if (route.isActive && route.settings is Page) {
+      // Removing a page's route doesn't tell the app, which would bring the
+      // page back at its next change.
+      _leaveWhenCurrent = () => unawaited(_finish());
+    } else if (route.isActive) {
+      // A dialog or page of the host's is on top; leave that open.
+      Navigator.of(context).removeRoute(route, result);
+    }
   }
 
   /// A roomy (margin-padded) square crop around [box], resized for a thumbnail.
+  /// Near an edge the square moves inwards, so the photo is never stretched.
   img.Image _photoCrop(img.Image frame, Rect box) {
-    const double scale = 1.5;
-    final double cx = box.left + box.width / 2;
-    final double cy = box.top + box.height / 2;
-    final double side =
-        (box.width > box.height ? box.width : box.height) * scale;
-    final int x = (cx - side / 2).round().clamp(0, frame.width - 1);
-    final int y = (cy - side / 2).round().clamp(0, frame.height - 1);
-    final int w = side.round().clamp(1, frame.width - x);
-    final int h = side.round().clamp(1, frame.height - y);
-    final crop = img.copyCrop(frame, x: x, y: y, width: w, height: h);
+    const scale = 1.5;
+    final side = min(
+      (max(box.width, box.height) * scale).round(),
+      min(frame.width, frame.height),
+    );
+    final crop = img.copyCrop(
+      frame,
+      x: (box.center.dx - side / 2).round().clamp(0, frame.width - side),
+      y: (box.center.dy - side / 2).round().clamp(0, frame.height - side),
+      width: side,
+      height: side,
+    );
     return img.copyResize(crop, width: 240, height: 240);
   }
 
   @override
   void dispose() {
-    _controller?.dispose();
-    _faceDetector.close();
+    _session.dispose();
     _recognizer?.dispose();
     super.dispose();
   }
@@ -292,100 +387,69 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   @override
   Widget build(BuildContext context) {
     final accent = widget.accentColor ?? Theme.of(context).colorScheme.primary;
-    final controller = _controller;
-    final bool ready = controller != null && controller.value.isInitialized;
-
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: IconThemeData(color: accent),
-        title: Text(
-          widget.title,
-          style: TextStyle(
-              color: accent, fontWeight: FontWeight.bold, fontSize: 17),
-        ),
-      ),
-      body: Stack(
-        children: [
-          if (ready)
-            Center(
-              child: CameraPreview(
-                controller,
-                child: CustomPaint(
-                  painter: _faceRect == null
-                      ? null
-                      : FaceBoxPainter(
-                          rect: _faceRect!,
-                          imageSize: _imageSize,
-                          rotation: _rotation,
-                          lensDirection: _camera!.lensDirection,
-                          color: _flash ? Colors.green : accent,
-                        ),
-                ),
-              ),
-            )
-          else
-            const Center(child: CircularProgressIndicator()),
-          if (_flash)
-            const Positioned.fill(
-              child: ColoredBox(color: Color(0x3300FF66)),
+    final faceRect = _faceRect;
+    return CameraScreenScaffold(
+      title: widget.title,
+      accent: accent,
+      controller: _session.controller,
+      failed: _failed || _done,
+      overlay: faceRect == null
+          ? null
+          : FaceBoxPainter(
+              rect: faceRect,
+              imageSize: _imageSize,
+              mirror: _session.previewMirrored,
+              color: _flash ? Colors.green : accent,
             ),
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 12,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(_steps.length, (i) {
-                final captured = i < _collected.length;
-                return Container(
+      children: [
+        if (_flash)
+          const Positioned.fill(child: ColoredBox(color: Color(0x3300FF66))),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 12,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var i = 0; i < _steps.length; i++)
+                Container(
                   margin: const EdgeInsets.symmetric(horizontal: 4),
                   width: 14,
                   height: 14,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: captured ? Colors.green : Colors.white24,
-                    border: Border.all(color: Colors.white, width: 1),
+                    color: i < _collected.length
+                        ? Colors.green
+                        : Colors.white24,
+                    border: Border.all(color: Colors.white),
                   ),
-                );
-              }),
-            ),
+                ),
+            ],
           ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 40,
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!_done && _stepIndex < _steps.length)
-                    Icon(_steps[_stepIndex].icon,
-                        color: Colors.white, size: 40),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      '${_collected.length}/${_steps.length}  •  $_status',
-                      style: TextStyle(
-                        color: _done ? Colors.green : Colors.white,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
+        ),
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 40,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!_done)
+                Icon(
+                  _steps[_stepIndex].icon,
+                  color: Colors.white,
+                  size: 40,
+                  textDirection: TextDirection.ltr,
+                ),
+              const SizedBox(height: 8),
+              StatusPill(
+                '${_collected.length}/${_steps.length}  •  $_status',
+                success: _done,
               ),
-            ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

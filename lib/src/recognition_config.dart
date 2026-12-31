@@ -23,7 +23,9 @@ class RecognitionConfig {
 
   /// Number of angle samples to capture during guided enrollment. The default
   /// of 3 (front, right, left) relies only on yaw (`headEulerAngleY`), which is
-  /// available on all devices; 4–5 add up/down, which need pitch support.
+  /// available on all devices; 4–5 add up/down, which need pitch support: a
+  /// missing pitch counts as 0, so those poses are never captured without it.
+  /// The enrollment screen clamps this to 1–5.
   final int enrollSamples;
 
   /// Minimum face width as a fraction of the frame width — a quality gate so
@@ -36,7 +38,8 @@ class RecognitionConfig {
   final bool livenessEnabled;
 
   /// When true, one challenge is chosen at random per attempt from the enabled
-  /// pool (instead of requiring all enabled challenges).
+  /// pool (instead of requiring all enabled challenges), and again on a retry.
+  /// Makes no difference when fewer than two are enabled.
   final bool randomizeLiveness;
 
   /// Require a blink to pass liveness.
@@ -60,7 +63,8 @@ class RecognitionConfig {
   /// `smilingProbability` at or above this counts as a smile.
   final double smileThreshold;
 
-  /// Seconds allowed to complete all liveness challenges before failing.
+  /// Seconds allowed to complete all liveness challenges before failing,
+  /// counted from when a face is first seen.
   final int livenessTimeoutSec;
 
   // ── Passive (texture/CNN) anti-spoofing ──────────────────────────────────
@@ -73,6 +77,7 @@ class RecognitionConfig {
   /// Higher = stricter.
   final double spoofLiveThreshold;
 
+  /// Creates a configuration; omitted values keep their defaults.
   const RecognitionConfig({
     this.matchThreshold = 0.8,
     this.enrollSamples = 3,
@@ -91,6 +96,7 @@ class RecognitionConfig {
     this.spoofLiveThreshold = 0.5,
   });
 
+  /// Returns a copy with the given values replaced.
   RecognitionConfig copyWith({
     double? matchThreshold,
     int? enrollSamples,
@@ -127,35 +133,57 @@ class RecognitionConfig {
     );
   }
 
+  /// Converts to a map for `jsonEncode`; see [RecognitionConfig.fromJson].
   Map<String, dynamic> toJson() => {
-        'matchThreshold': matchThreshold,
-        'enrollSamples': enrollSamples,
-        'minFaceWidthFraction': minFaceWidthFraction,
-        'livenessEnabled': livenessEnabled,
-        'randomizeLiveness': randomizeLiveness,
-        'requireBlink': requireBlink,
-        'requireHeadTurn': requireHeadTurn,
-        'requireSmile': requireSmile,
-        'eyeClosedThreshold': eyeClosedThreshold,
-        'eyeOpenThreshold': eyeOpenThreshold,
-        'headTurnThreshold': headTurnThreshold,
-        'smileThreshold': smileThreshold,
-        'livenessTimeoutSec': livenessTimeoutSec,
-        'passiveSpoofEnabled': passiveSpoofEnabled,
-        'spoofLiveThreshold': spoofLiveThreshold,
-      };
+    'matchThreshold': matchThreshold,
+    'enrollSamples': enrollSamples,
+    'minFaceWidthFraction': minFaceWidthFraction,
+    'livenessEnabled': livenessEnabled,
+    'randomizeLiveness': randomizeLiveness,
+    'requireBlink': requireBlink,
+    'requireHeadTurn': requireHeadTurn,
+    'requireSmile': requireSmile,
+    'eyeClosedThreshold': eyeClosedThreshold,
+    'eyeOpenThreshold': eyeOpenThreshold,
+    'headTurnThreshold': headTurnThreshold,
+    'smileThreshold': smileThreshold,
+    'livenessTimeoutSec': livenessTimeoutSec,
+    'passiveSpoofEnabled': passiveSpoofEnabled,
+    'spoofLiveThreshold': spoofLiveThreshold,
+  };
 
+  /// Restores a configuration written by [toJson].
+  ///
+  /// Never throws: a value that is missing, of the wrong type or outside its
+  /// meaningful range (for example a probability above 1) gets its default.
+  /// [matchThreshold] and [spoofLiveThreshold] may exceed 1, which accepts
+  /// nobody: falling back to the default there would loosen the check.
   factory RecognitionConfig.fromJson(Map<String, dynamic> json) {
     const d = RecognitionConfig();
-    double dbl(String k, double fallback) =>
-        (json[k] as num?)?.toDouble() ?? fallback;
-    int intg(String k, int fallback) => (json[k] as num?)?.toInt() ?? fallback;
-    bool bln(String k, bool fallback) => (json[k] as bool?) ?? fallback;
+    double dbl(String k, double fallback, {double min = 0, double max = 1}) {
+      final v = json[k];
+      return v is num && v >= min && v <= max ? v.toDouble() : fallback;
+    }
+
+    int intg(String k, int fallback) {
+      final v = json[k];
+      return v is num && v.isFinite && v >= 1 ? v.toInt() : fallback;
+    }
+
+    bool bln(String k, bool fallback) {
+      final v = json[k];
+      return v is bool ? v : fallback;
+    }
+
     return RecognitionConfig(
-      matchThreshold: dbl('matchThreshold', d.matchThreshold),
+      matchThreshold: dbl(
+        'matchThreshold',
+        d.matchThreshold,
+        min: -1,
+        max: double.maxFinite,
+      ),
       enrollSamples: intg('enrollSamples', d.enrollSamples),
-      minFaceWidthFraction:
-          dbl('minFaceWidthFraction', d.minFaceWidthFraction),
+      minFaceWidthFraction: dbl('minFaceWidthFraction', d.minFaceWidthFraction),
       livenessEnabled: bln('livenessEnabled', d.livenessEnabled),
       randomizeLiveness: bln('randomizeLiveness', d.randomizeLiveness),
       requireBlink: bln('requireBlink', d.requireBlink),
@@ -163,11 +191,19 @@ class RecognitionConfig {
       requireSmile: bln('requireSmile', d.requireSmile),
       eyeClosedThreshold: dbl('eyeClosedThreshold', d.eyeClosedThreshold),
       eyeOpenThreshold: dbl('eyeOpenThreshold', d.eyeOpenThreshold),
-      headTurnThreshold: dbl('headTurnThreshold', d.headTurnThreshold),
+      headTurnThreshold: dbl(
+        'headTurnThreshold',
+        d.headTurnThreshold,
+        max: 180,
+      ),
       smileThreshold: dbl('smileThreshold', d.smileThreshold),
       livenessTimeoutSec: intg('livenessTimeoutSec', d.livenessTimeoutSec),
       passiveSpoofEnabled: bln('passiveSpoofEnabled', d.passiveSpoofEnabled),
-      spoofLiveThreshold: dbl('spoofLiveThreshold', d.spoofLiveThreshold),
+      spoofLiveThreshold: dbl(
+        'spoofLiveThreshold',
+        d.spoofLiveThreshold,
+        max: double.maxFinite,
+      ),
     );
   }
 }
