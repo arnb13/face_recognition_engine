@@ -128,22 +128,22 @@ class RecognitionConfig {
   }
 
   Map<String, dynamic> toJson() => {
-        'matchThreshold': matchThreshold,
-        'enrollSamples': enrollSamples,
-        'minFaceWidthFraction': minFaceWidthFraction,
-        'livenessEnabled': livenessEnabled,
-        'randomizeLiveness': randomizeLiveness,
-        'requireBlink': requireBlink,
-        'requireHeadTurn': requireHeadTurn,
-        'requireSmile': requireSmile,
-        'eyeClosedThreshold': eyeClosedThreshold,
-        'eyeOpenThreshold': eyeOpenThreshold,
-        'headTurnThreshold': headTurnThreshold,
-        'smileThreshold': smileThreshold,
-        'livenessTimeoutSec': livenessTimeoutSec,
-        'passiveSpoofEnabled': passiveSpoofEnabled,
-        'spoofLiveThreshold': spoofLiveThreshold,
-      };
+    'matchThreshold': matchThreshold,
+    'enrollSamples': enrollSamples,
+    'minFaceWidthFraction': minFaceWidthFraction,
+    'livenessEnabled': livenessEnabled,
+    'randomizeLiveness': randomizeLiveness,
+    'requireBlink': requireBlink,
+    'requireHeadTurn': requireHeadTurn,
+    'requireSmile': requireSmile,
+    'eyeClosedThreshold': eyeClosedThreshold,
+    'eyeOpenThreshold': eyeOpenThreshold,
+    'headTurnThreshold': headTurnThreshold,
+    'smileThreshold': smileThreshold,
+    'livenessTimeoutSec': livenessTimeoutSec,
+    'passiveSpoofEnabled': passiveSpoofEnabled,
+    'spoofLiveThreshold': spoofLiveThreshold,
+  };
 
   factory RecognitionConfig.fromJson(Map<String, dynamic> json) {
     const d = RecognitionConfig();
@@ -154,8 +154,7 @@ class RecognitionConfig {
     return RecognitionConfig(
       matchThreshold: dbl('matchThreshold', d.matchThreshold),
       enrollSamples: intg('enrollSamples', d.enrollSamples),
-      minFaceWidthFraction:
-          dbl('minFaceWidthFraction', d.minFaceWidthFraction),
+      minFaceWidthFraction: dbl('minFaceWidthFraction', d.minFaceWidthFraction),
       livenessEnabled: bln('livenessEnabled', d.livenessEnabled),
       randomizeLiveness: bln('randomizeLiveness', d.randomizeLiveness),
       requireBlink: bln('requireBlink', d.requireBlink),

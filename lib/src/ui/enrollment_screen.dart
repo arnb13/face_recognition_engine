@@ -70,18 +70,38 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   static const int _requiredStableFrames = 5;
 
   static final List<_PoseStep> _allSteps = [
-    _PoseStep('Look straight ahead', 'the front view', Icons.face,
-        (yaw, pitch) => yaw.abs() < 8 && pitch.abs() < 12),
+    _PoseStep(
+      'Look straight ahead',
+      'the front view',
+      Icons.face,
+      (yaw, pitch) => yaw.abs() < 8 && pitch.abs() < 12,
+    ),
     // Front camera is mirrored, so a turn to the user's right yields a negative
     // yaw (and vice-versa). Map prompts to the user's real direction.
-    _PoseStep('Turn your head right', 'the right profile', Icons.arrow_forward,
-        (yaw, pitch) => yaw <= -_yawTarget),
-    _PoseStep('Turn your head left', 'the left profile', Icons.arrow_back,
-        (yaw, pitch) => yaw >= _yawTarget),
-    _PoseStep('Tilt your head up', 'the upward tilt', Icons.arrow_upward,
-        (yaw, pitch) => pitch >= _pitchTarget),
-    _PoseStep('Tilt your head down', 'the downward tilt', Icons.arrow_downward,
-        (yaw, pitch) => pitch <= -_pitchTarget),
+    _PoseStep(
+      'Turn your head right',
+      'the right profile',
+      Icons.arrow_forward,
+      (yaw, pitch) => yaw <= -_yawTarget,
+    ),
+    _PoseStep(
+      'Turn your head left',
+      'the left profile',
+      Icons.arrow_back,
+      (yaw, pitch) => yaw >= _yawTarget,
+    ),
+    _PoseStep(
+      'Tilt your head up',
+      'the upward tilt',
+      Icons.arrow_upward,
+      (yaw, pitch) => pitch >= _pitchTarget,
+    ),
+    _PoseStep(
+      'Tilt your head down',
+      'the downward tilt',
+      Icons.arrow_downward,
+      (yaw, pitch) => pitch <= -_pitchTarget,
+    ),
   ];
 
   CameraController? _controller;
@@ -162,8 +182,7 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
     if (_isBusy || _done || !mounted) return;
     _isBusy = true;
     try {
-      final input =
-          inputImageFromCameraImage(image, _controller!, _camera!);
+      final input = inputImageFromCameraImage(image, _controller!, _camera!);
       if (input == null) return;
       _rotationDegrees = input.rotationDegrees;
 
@@ -304,7 +323,10 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
         title: Text(
           widget.title,
           style: TextStyle(
-              color: accent, fontWeight: FontWeight.bold, fontSize: 17),
+            color: accent,
+            fontWeight: FontWeight.bold,
+            fontSize: 17,
+          ),
         ),
       ),
       body: Stack(
@@ -329,9 +351,7 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
           else
             const Center(child: CircularProgressIndicator()),
           if (_flash)
-            const Positioned.fill(
-              child: ColoredBox(color: Color(0x3300FF66)),
-            ),
+            const Positioned.fill(child: ColoredBox(color: Color(0x3300FF66))),
           Positioned(
             left: 0,
             right: 0,
@@ -362,12 +382,17 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (!_done && _stepIndex < _steps.length)
-                    Icon(_steps[_stepIndex].icon,
-                        color: Colors.white, size: 40),
+                    Icon(
+                      _steps[_stepIndex].icon,
+                      color: Colors.white,
+                      size: 40,
+                    ),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.black54,
                       borderRadius: BorderRadius.circular(20),

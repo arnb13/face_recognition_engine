@@ -112,7 +112,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _poolSmile = _cfg.requireSmile;
 
     _pickChallenges();
-    _livenessPassed = !_livenessEnabled ||
+    _livenessPassed =
+        !_livenessEnabled ||
         (!_requireBlink && !_requireHeadTurn && !_requireSmile);
 
     _init();
@@ -189,7 +190,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
       _livenessStart = DateTime.now();
       setState(
-          () => _status = _livenessPassed ? 'Scanning...' : _livenessHint());
+        () => _status = _livenessPassed ? 'Scanning...' : _livenessHint(),
+      );
       await controller.startImageStream(_processFrame);
     } catch (e) {
       if (mounted) setState(() => _status = 'Camera error: $e');
@@ -241,8 +243,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   void _updateLiveness(Face face) {
     final start = _livenessStart;
     if (start != null &&
-        DateTime.now().difference(start).inSeconds >=
-            _cfg.livenessTimeoutSec) {
+        DateTime.now().difference(start).inSeconds >= _cfg.livenessTimeoutSec) {
       _onLivenessFailed();
       return;
     }
@@ -278,7 +279,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
       }
     }
 
-    final passed = (!_requireBlink || _blinkDone) &&
+    final passed =
+        (!_requireBlink || _blinkDone) &&
         (!_requireHeadTurn || _headTurnDone) &&
         (!_requireSmile || _smileDone);
 
@@ -344,12 +346,14 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _eyeOpenSeen = false;
     _eyeCloseSeen = false;
     _pickChallenges();
-    _livenessPassed = !_livenessEnabled ||
+    _livenessPassed =
+        !_livenessEnabled ||
         (!_requireBlink && !_requireHeadTurn && !_requireSmile);
     _livenessStart = DateTime.now();
     if (mounted) {
       setState(
-          () => _status = _livenessPassed ? 'Scanning...' : _livenessHint());
+        () => _status = _livenessPassed ? 'Scanning...' : _livenessHint(),
+      );
     }
     try {
       if (_controller != null && !_controller!.value.isStreamingImages) {
@@ -387,8 +391,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
       final live = detector.liveProbability(frame, box);
       if (live != null && live < _cfg.spoofLiveThreshold) {
         if (mounted) {
-          setState(() => _status =
-              'Spoof suspected (${(live * 100).toStringAsFixed(0)}% live)');
+          setState(
+            () => _status =
+                'Spoof suspected (${(live * 100).toStringAsFixed(0)}% live)',
+          );
         }
         return;
       }
@@ -404,8 +410,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
     if (result.matched && result.profile != null) {
       await _onMatched(result.profile!, result.similarity);
     } else if (mounted) {
-      setState(() => _status =
-          'Unknown (best ${(result.similarity * 100).toStringAsFixed(1)}%)');
+      setState(
+        () => _status =
+            'Unknown (best ${(result.similarity * 100).toStringAsFixed(1)}%)',
+      );
     }
   }
 
@@ -415,11 +423,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
       await _controller?.stopImageStream();
     } catch (_) {}
     if (!mounted) return;
-    setState(() => _status =
-        '${profile.name} (${(similarity * 100).toStringAsFixed(1)}%)');
-    Navigator.of(context).pop(
-      DetectionResult(profile: profile, similarity: similarity),
+    setState(
+      () => _status =
+          '${profile.name} (${(similarity * 100).toStringAsFixed(1)}%)',
     );
+    Navigator.of(
+      context,
+    ).pop(DetectionResult(profile: profile, similarity: similarity));
   }
 
   @override
@@ -446,7 +456,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
         title: Text(
           widget.title,
           style: TextStyle(
-              color: accent, fontWeight: FontWeight.bold, fontSize: 17),
+            color: accent,
+            fontWeight: FontWeight.bold,
+            fontSize: 17,
+          ),
         ),
       ),
       body: Stack(
@@ -476,8 +489,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
               right: 12,
               top: 12,
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: Colors.orange.shade800,
                   borderRadius: BorderRadius.circular(8),
@@ -494,8 +509,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
             bottom: 40,
             child: Center(
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: Colors.black54,
                   borderRadius: BorderRadius.circular(20),

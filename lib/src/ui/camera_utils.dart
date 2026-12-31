@@ -32,7 +32,8 @@ CameraInputImage? inputImageFromCameraImage(
   if (Platform.isIOS) {
     rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
   } else {
-    var rotationCompensation = _orientations[controller.value.deviceOrientation];
+    var rotationCompensation =
+        _orientations[controller.value.deviceOrientation];
     if (rotationCompensation == null) return null;
     if (camera.lensDirection == CameraLensDirection.front) {
       rotationCompensation = (sensorOrientation + rotationCompensation) % 360;

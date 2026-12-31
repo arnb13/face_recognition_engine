@@ -93,10 +93,7 @@ class FaceProfileStore {
   /// Returns the already-enrolled person whose closest template matches any of
   /// [probes] at or above [threshold] (the best such match), or null if this is
   /// a new face. Used to detect re-enrollment of the same person.
-  FaceProfile? findDuplicate(
-    List<List<double>> probes,
-    double threshold,
-  ) {
+  FaceProfile? findDuplicate(List<List<double>> probes, double threshold) {
     FaceProfile? best;
     double bestSim = -1;
     for (final profile in _cache) {
@@ -151,9 +148,7 @@ class FaceProfileStore {
 
   Future<void> _persist() async {
     final f = await _storeFile();
-    await f.writeAsString(
-      jsonEncode(_cache.map((p) => p.toJson()).toList()),
-    );
+    await f.writeAsString(jsonEncode(_cache.map((p) => p.toJson()).toList()));
   }
 
   void _deletePhoto(String path) {
