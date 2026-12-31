@@ -106,8 +106,13 @@ class FaceCameraSession with WidgetsBindingObserver {
   /// dropped before the costly face detection.
   final bool Function() wantsFrame;
 
+  /// Whether the user sees this screen. A covered one doesn't take the camera
+  /// from another.
+  final bool Function() isCurrent;
+
   FaceCameraSession({
     required this.onFrame,
+    required this.isCurrent,
     required this.wantsFrame,
     required this.onStarted,
     required this.onStopped,
@@ -129,6 +134,9 @@ class FaceCameraSession with WidgetsBindingObserver {
   bool _observing = false;
   bool _inBackground = false;
   bool _ended = false;
+
+  /// Whether another screen has the camera; see [reclaim].
+  bool _lost = false;
   bool _disposed = false;
 
   // Bumped by every start and stop, so work begun before it can tell it is
@@ -171,6 +179,7 @@ class FaceCameraSession with WidgetsBindingObserver {
     // didChangeAppLifecycleState starts the camera on return.
     if (_inBackground) return;
 
+    _lost = false;
     final generation = ++_generation;
     bool stale() => _disposed || generation != _generation;
     try {
@@ -194,8 +203,23 @@ class FaceCameraSession with WidgetsBindingObserver {
             : ImageFormatGroup.nv21,
       );
       while (_releasing != null || (_owner != null && _owner != this)) {
-        if (_owner != null && _owner != this) unawaited(_owner!._release());
-        await _releasing;
+        final owner = _owner;
+        if (owner != null && owner != this) {
+          if (!isCurrent()) {
+            _lost = true;
+            return;
+          }
+          owner._lost = true;
+          unawaited(owner._release());
+        }
+        // A camera that hangs must not block all later ones.
+        final releasing = _releasing;
+        await releasing?.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () {
+            if (identical(_releasing, releasing)) _releasing = null;
+          },
+        );
         if (stale()) return;
       }
       _owner = this;
@@ -203,24 +227,33 @@ class FaceCameraSession with WidgetsBindingObserver {
       _controller = controller;
       await controller.initialize();
       if (stale()) return; // Whoever made it stale released the controller.
-      // Say it once: the controller keeps the error after a recovery.
-      String? reported;
-      controller.addListener(() {
-        final error = controller.value.errorDescription;
-        if (stale() || error == null || error == reported) return;
-        reported = error;
-        onError('Camera error: $error');
-      });
       final frames = FrameRelay((image) => _onImage(image, generation));
       _frames = frames;
       await controller.startImageStream(frames.add);
       if (stale()) return;
       onStarted();
+      // Say it once: the controller keeps the error after a recovery.
+      String? reported;
+      void report() {
+        final error = controller.value.errorDescription;
+        if (stale() || error == null || error == reported) return;
+        reported = error;
+        onError('Camera error: $error');
+      }
+
+      controller.addListener(report);
+      report(); // It may have failed while it was opening.
     } catch (e) {
       if (stale()) return;
       unawaited(_release());
       onError(_describe(e));
     }
+  }
+
+  /// Starts again if another screen took the camera. Call this when the screen
+  /// becomes visible.
+  void reclaim() {
+    if (_lost) unawaited(start());
   }
 
   static String _describe(Object error) {
@@ -252,6 +285,8 @@ class FaceCameraSession with WidgetsBindingObserver {
         image,
         _camera!,
         _controller!.value.deviceOrientation,
+        WidgetsBinding.instance.platformDispatcher.displays.firstOrNull?.size ??
+            Size.zero,
       );
       if (input == null) {
         onError('Unsupported camera frame format.');
@@ -324,7 +359,7 @@ class FaceCameraSession with WidgetsBindingObserver {
     } catch (_) {
       // Of no use to anyone once the camera is being let go.
     }
-    _releasing = null;
+    if (identical(_releasing, done.future)) _releasing = null;
     done.complete();
   }
 

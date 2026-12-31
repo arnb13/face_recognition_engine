@@ -4,8 +4,8 @@
 - **Breaking:** `RecognitionResult.profile` is null when nothing matched. Store changes are visible once saved, `load()` reports read errors, and invalid boxes, models, templates and use after `dispose` throw. The generated `generated/assets.dart` library is gone.
 - **iOS: enroll everyone again.** 1.x rotated frames that were already upright, so it embedded the wrong part of the picture. Android enrollments stay valid.
 - **Android release builds need a ProGuard rule** (see the README), or ML Kit finds no faces.
-- Liveness is stricter: it is tied to one face, a still photo of a smile or turned head no longer passes, and it restarts after the app was in the background.
-- Fixed lost people when the store was used before `load` or its file was damaged, face photos left behind after removal, frozen or still-open cameras, and wrong crops at the frame edge.
+- Liveness is stricter: it is tied to one face, a still photo of a smile or turned head no longer passes, and it restarts after the app was in the background. Enrollment starts over when someone else takes over and looks straight ahead.
+- Fixed lost people when the store was used before `load` or its file was damaged, face photos left behind after removal, frozen or still-open cameras, wrong crops at the frame edge, and sideways faces on naturally landscape Android tablets and in split screen.
 
 ## 1.1.0
 

@@ -160,7 +160,12 @@ class SpoofDetector {
         img.copyResize(crop, width: inputSize, height: inputSize),
       );
       if (raw.any((s) => !s.isFinite)) return null;
-      final scores = applySoftmax ? _softmax(raw) : raw;
+      // Softmax over one score is always 1; its counterpart is the sigmoid.
+      final scores = !applySoftmax
+          ? raw
+          : numClasses == 1
+          ? [1 / (1 + exp(-raw[0]))]
+          : _softmax(raw);
       return scores[_index].clamp(0.0, 1.0);
     } catch (_) {
       return null;

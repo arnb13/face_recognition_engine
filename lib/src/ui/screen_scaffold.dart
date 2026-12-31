@@ -122,6 +122,10 @@ class StatusPill extends StatelessWidget {
       liveRegion: true,
       child: Text(
         text,
+        // Without the percentage, which would be announced at every frame.
+        semanticsLabel: text.replaceFirst(RegExp(r' \([^)]*%[^)]*\)$'), ''),
+        // The texts are English, also in a right-to-left app.
+        textDirection: TextDirection.ltr,
         textAlign: TextAlign.center,
         style: TextStyle(
           color: success ? Colors.green : Colors.white,

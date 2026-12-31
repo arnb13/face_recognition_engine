@@ -322,7 +322,9 @@ void main() {
       }
       expect(h.interpreter.runs, 0);
       expect(find.text('Relax your face, then smile'), findsOneWidget);
-      await h.frame(tester, [face(smile: 0.1)]);
+      for (var i = 0; i < 5; i++) {
+        await h.frame(tester, [face(smile: 0.1)]);
+      }
       await h.frame(tester, [face(smile: 0.95)]);
       await leave(tester);
       expect(returned, isTrue);
@@ -447,7 +449,10 @@ void main() {
         tester,
         detection(noLiveness.copyWith(passiveSpoofEnabled: true)),
       );
-      expect(find.textContaining('Anti-spoof model not found'), findsOneWidget);
+      expect(
+        find.textContaining('Anti-spoof model not available'),
+        findsOneWidget,
+      );
     });
   });
 

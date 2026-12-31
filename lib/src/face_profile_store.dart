@@ -80,6 +80,7 @@ class FaceProfileStore {
   /// profiles in memory stay as they were; calling this again retries.
   Future<void> load() => _enqueue((file) async {
     _cache = (await _read(file)).profiles;
+    _notePhotos(file, _cache);
     _loaded = true;
   });
 
@@ -197,8 +198,10 @@ class FaceProfileStore {
   }
 
   /// Replaces the profile with the same id (or appends if not found) and
-  /// persists. A photo saved by [savePhoto] that the new profile no longer uses
-  /// is deleted.
+  /// persists.
+  ///
+  /// This never deletes a photo. When the new profile names another one, delete
+  /// the old file yourself, or use [mergeInto] with a `photoPath`.
   ///
   /// Throws [ArgumentError] if a template holds a NaN or infinite number.
   Future<void> update(FaceProfile profile) async {
@@ -238,7 +241,8 @@ class FaceProfileStore {
   ///
   /// The templates are added to those currently stored for that id, and without
   /// [photoPath] the stored photo is kept, so merges from an outdated [existing]
-  /// do not undo each other. Throws [ArgumentError]
+  /// do not undo each other. A new [photoPath] replaces the old photo, which is
+  /// deleted if [savePhoto] saved it. Throws [ArgumentError]
   /// if a template holds a NaN or infinite number.
   Future<FaceProfile> mergeInto(
     FaceProfile existing, {
@@ -262,7 +266,7 @@ class FaceProfileStore {
         ),
       );
       _put(profiles, updated);
-    });
+    }, newPhotoFor: photoPath == null ? null : base.id);
     return updated;
   }
 
@@ -277,11 +281,13 @@ class FaceProfileStore {
   Future<void> clear() => _change((profiles) => profiles.clear(), erase: true);
 
   /// Applies [change] to the stored profiles and persists the result. Photos
-  /// nobody uses any more are deleted once that has succeeded, and so are all
-  /// `.corrupt` copies when [erase] is set.
+  /// of people it removed are deleted once that has succeeded, and so are the
+  /// old photo of the person [newPhotoFor] and, when [erase] is set, all
+  /// `.corrupt` copies.
   Future<void> _change(
     void Function(List<FaceProfile> profiles) change, {
     bool erase = false,
+    String? newPhotoFor,
   }) {
     final requestedAt = _photoClock;
     return _enqueue((file) async {
@@ -293,11 +299,17 @@ class FaceProfileStore {
           : const <String>{};
       await _write(file, next, backUpFirst: stored.damaged && !erase);
       _cache = next;
+      _notePhotos(file, next);
       _loaded = true;
       // Photos go first: once the profiles are gone, a retry after a failure
       // below could no longer find them.
-      _deleteUnusedPhotos(stored.profiles, next, file.parent, requestedAt);
-      damagedPhotos.forEach(_deletePhoto);
+      await _deleteUnusedPhotos(
+        stored.profiles,
+        next,
+        damagedPhotos,
+        requestedAt,
+        newPhotoFor,
+      );
       if (erase) await _deleteBackups(file);
     });
   }
@@ -307,37 +319,64 @@ class FaceProfileStore {
   static int _photoClock = 0;
   static final Map<String, int> _photoSavedAt = {};
 
-  static void _deleteUnusedPhotos(
+  /// The photos last known to be named in each store file, so that one store
+  /// does not delete a photo another uses.
+  static final Map<String, Set<String>> _photosOfStore = {};
+
+  static void _notePhotos(File file, List<FaceProfile> profiles) =>
+      _photosOfStore[file.absolute.path] = {
+        for (final p in profiles)
+          if (p.photoPath.isNotEmpty) p.photoPath,
+      };
+
+  static Future<void> _deleteUnusedPhotos(
     List<FaceProfile> before,
     List<FaceProfile> after,
-    Directory documents,
+    Set<String> damagedPhotos,
     int requestedAt,
-  ) {
+    String? newPhotoFor,
+  ) async {
+    final facesDir = (await _fileInDocuments('faces')).path;
     final ids = {for (final p in after) p.id};
-    final inUse = {
-      for (final p in after)
-        if (p.photoPath.isNotEmpty) p.photoPath,
-    };
+    final inUse = {..._photosOfStore.values.expand((photos) => photos)};
+    for (final p in after) {
+      if (p.photoPath.isEmpty) continue;
+      // A path from before an iOS update means the photo's present place.
+      final path = await _currentPhotoPath(p.photoPath, facesDir);
+      inUse.add(path);
+      // An outdated profile names a photo deleted since: keep what there is.
+      if (File(path).parent.path == facesDir && !File(path).existsSync()) {
+        inUse.addAll([
+          for (final b in before)
+            if (b.id == p.id) b.photoPath,
+        ]);
+      }
+    }
+    bool wanted(String path) =>
+        (_photoSavedAt[path] ?? 0) > requestedAt ||
+        inUse.contains(path) ||
+        // One file can have several spellings, also by case on some disks.
+        inUse.any(
+          (used) => _nameOf(used) == _nameOf(path) && _isSameFile(used, path),
+        );
+    for (final path in damagedPhotos) {
+      if (!wanted(path)) _deletePhoto(path);
+    }
     for (final p in before) {
       final path = p.photoPath;
-      if (path.isEmpty || inUse.contains(path)) continue;
-      // The replaced photo of someone who stays is only ours to delete when it
-      // is in the folder [savePhoto] writes to.
+      if (path.isEmpty) continue;
+      // Of someone who stays, only a photo that was explicitly replaced goes,
+      // and only from the folder [savePhoto] writes to.
       if (ids.contains(p.id) &&
-          File(path).parent.path != '${documents.path}/faces') {
+          (p.id != newPhotoFor || File(path).parent.path != facesDir)) {
         continue;
       }
-      if ((_photoSavedAt[path] ?? 0) > requestedAt) continue;
-      // On a case-insensitive disk "Bob.jpg" and "bob.jpg" are one file.
-      if (inUse.any(
-        (used) =>
-            used.toLowerCase() == path.toLowerCase() && _isSameFile(used, path),
-      )) {
-        continue;
-      }
-      _deletePhoto(path);
+      if (!wanted(path)) _deletePhoto(path);
     }
   }
+
+  static String _nameOf(String path) =>
+      path.split(RegExp(r'[/\\]')).last.toLowerCase();
 
   static bool _isSameFile(String a, String b) {
     try {
@@ -426,7 +465,7 @@ class FaceProfileStore {
     File file, {
     required bool damaged,
   }) async {
-    final facesDir = '${file.parent.path}/faces';
+    final facesDir = (await _fileInDocuments('faces')).path;
     final photos = <String>{};
     for (final source in [if (damaged) file, ..._backupsOf(file)]) {
       try {
@@ -437,16 +476,17 @@ class FaceProfileStore {
         for (final match in RegExp(
           r'"photoPath"\s*:\s*("(?:[^"\\]|\\.)*")',
         ).allMatches(text)) {
-          final path = await _currentPhotoPath(
-            jsonDecode(match[1]!) as String,
-            facesDir,
-          );
+          final String named;
+          try {
+            named = jsonDecode(match[1]!) as String;
+          } on FormatException {
+            continue; // The damage is in this path; others may be intact.
+          }
+          final path = await _currentPhotoPath(named, facesDir);
           if (File(path).parent.path == facesDir) photos.add(path);
         }
       } on FileSystemException {
         continue; // Deleting it will report the problem.
-      } on FormatException {
-        continue;
       }
     }
     return photos;

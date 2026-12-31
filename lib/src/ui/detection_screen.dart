@@ -6,6 +6,7 @@ import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../face_profile.dart';
+import '../face_recognition_util.dart';
 import '../face_recognizer.dart';
 import '../recognition_config.dart';
 import '../spoof_detector.dart';
@@ -70,10 +71,14 @@ class _DetectionScreenState extends State<DetectionScreen> {
   /// detector misses the odd frame, so one miss is not proof anyone left.
   static const int _maxMissedFrames = 5;
 
+  // Frames in a row without a smile before one counts.
+  static const int _requiredNeutralFrames = 5;
+
   late final RecognitionConfig _cfg = widget.config;
   late final FaceCameraSession _session = FaceCameraSession(
     onFrame: _onFrame,
     wantsFrame: _wantsFrame,
+    isCurrent: () => _isCurrent,
     onStarted: _onCameraStarted,
     onStopped: _onCameraStopped,
     onError: _onError,
@@ -101,9 +106,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
   bool _eyeCloseSeen = false;
   bool _headStraightSeen = false;
   bool _neutralMouthSeen = false;
+  int _neutralFrames = 0;
   DateTime? _livenessStart;
   int? _trackingId;
   int _missedFrames = 0;
+
+  /// The frame before the current one if it had a face, for [_isSameHead].
+  AnalyzedFrame? _previous;
 
   bool _matched = false;
   bool _failed = false;
@@ -120,6 +129,20 @@ class _DetectionScreenState extends State<DetectionScreen> {
     super.initState();
     _startAttempt();
     unawaited(_init());
+  }
+
+  /// Finishes leaving once whatever covers this screen is gone.
+  VoidCallback? _leaveWhenCurrent;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_isCurrent) return;
+    _session.reclaim();
+    if (_leaveWhenCurrent case final leave?) {
+      _leaveWhenCurrent = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => leave());
+    }
   }
 
   Future<void> _init() async {
@@ -204,8 +227,9 @@ class _DetectionScreenState extends State<DetectionScreen> {
   bool _wantsFrame() {
     if (!mounted || _matched || _livenessFailed) return false;
     if (_isCurrent) return true;
-    // Nobody can follow the prompt under another route.
-    _livenessStart = null;
+    // Nobody can follow the prompt under another route, and nobody is watching
+    // who is in front of the camera meanwhile.
+    _startAttempt();
     return false;
   }
 
@@ -213,11 +237,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
     if (!_wantsFrame()) return;
 
     final face = frame.face;
+    final sameHead = _isSameHead(frame);
+    _previous = face != null && _requireHeadTurn ? frame : null;
     setState(() {
       _failed = false;
       _faceRect = face?.boundingBox;
       _imageSize = frame.size;
-      _followFace(face);
+      _followFace(face, sameHead: sameHead);
       if (face == null) _status = _idleStatus;
     });
 
@@ -253,25 +279,67 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
     _livenessStart = null;
     _missedFrames = 0;
+    _previous = null;
     _clearProgress();
   }
 
-  void _clearProgress() {
+  void _clearProgress({bool keepHeadTurn = false}) {
     _blinkDone = false;
-    _headTurnDone = false;
     _smileDone = false;
     _eyeOpenSeen = false;
     _eyeCloseSeen = false;
-    _headStraightSeen = false;
+    if (!keepHeadTurn) {
+      _headTurnDone = false;
+      _headStraightSeen = false;
+    }
     _neutralMouthSeen = false;
+    _neutralFrames = 0;
     _livenessPassed =
         !_cfg.livenessEnabled ||
         (!_requireBlink && !_requireHeadTurn && !_requireSmile);
   }
 
+  /// Whether a face with a new tracking id is still the head that was turning.
+  ///
+  /// ML Kit doesn't promise to keep an id during a turn, and starting over each
+  /// time could make the turn impossible to finish. The face has to be in the
+  /// place it was one frame earlier, at nearly the same angle, and match that
+  /// frame like it would have to match an enrolled person. The angle may change
+  /// by less than there is between straight and turned, so swapping a photo of
+  /// one for a photo of the other doesn't count.
+  bool _isSameHead(AnalyzedFrame frame) {
+    final before = _previous;
+    final a = before?.face, b = frame.face;
+    if (before == null || a == null || b == null) return false;
+    if (_livenessPassed || !(_headStraightSeen || _headTurnDone)) return false;
+    if (b.trackingId == null || b.trackingId == _trackingId) return false;
+
+    final yawBefore = before.yaw, yaw = frame.yaw;
+    if (yawBefore == null || yaw == null) return false;
+    if ((yaw - yawBefore).abs() >= _cfg.headTurnThreshold / 2) return false;
+
+    final shared = a.boundingBox.intersect(b.boundingBox);
+    if (shared.isEmpty) return false;
+    double area(Rect r) => r.width * r.height;
+    final union = area(a.boundingBox) + area(b.boundingBox) - area(shared);
+    if (area(shared) < union / 2) return false;
+
+    final imageBefore = before.decode(), image = frame.decode();
+    if (imageBefore == null || image == null) return false;
+    try {
+      return FaceRecognitionUtil.cosineSimilarity(
+            _recognizer!.embedFrame(imageBefore, a.boundingBox),
+            _recognizer!.embedFrame(image, b.boundingBox),
+          ) >=
+          _cfg.matchThreshold;
+    } on ArgumentError {
+      return false; // A box outside the frame.
+    }
+  }
+
   /// Ties liveness to one face, so nobody can pass the check and then hold up
   /// someone else's photo to be matched.
-  void _followFace(Face? face) {
+  void _followFace(Face? face, {required bool sameHead}) {
     if (face == null) {
       if (++_missedFrames == _maxMissedFrames) _restartFor(null);
       return;
@@ -279,20 +347,20 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _missedFrames = 0;
     final id = face.trackingId;
     if (id != null && id != _trackingId) {
-      _restartFor(id);
+      _restartFor(id, keepHeadTurn: sameHead);
     }
     _trackingId = id ?? _trackingId;
     // The clock starts when someone is there to follow the prompt.
     _livenessStart ??= DateTime.now();
   }
 
-  void _restartFor(int? trackingId) {
+  void _restartFor(int? trackingId, {bool keepHeadTurn = false}) {
     _trackingId = trackingId;
     if (_livenessPassed) {
       _startAttempt();
     } else {
       // The clock keeps running, or swapping faces would buy endless time.
-      _clearProgress();
+      _clearProgress(keepHeadTurn: keepHeadTurn);
     }
   }
 
@@ -333,11 +401,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
     final smile = face.smilingProbability;
     if (_requireSmile && !_smileDone && smile != null) {
-      if (smile < _cfg.smileThreshold / 2) {
-        _neutralMouthSeen = true;
-      } else if (smile >= _cfg.smileThreshold && _neutralMouthSeen) {
-        _smileDone = true;
-      }
+      if (smile >= _cfg.smileThreshold && _neutralMouthSeen) _smileDone = true;
+      // ML Kit's score of an unchanging picture of a smile starts low and dips
+      // now and then, but never this low for more than a frame.
+      _neutralFrames = smile < _cfg.smileThreshold / 4 ? _neutralFrames + 1 : 0;
+      if (_neutralFrames >= _requiredNeutralFrames) _neutralMouthSeen = true;
     }
 
     setState(() {
@@ -410,6 +478,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
       _startAttempt();
       _failed = _heldError != null;
       _status = _heldError ?? _idleStatus;
+      _heldError = null;
     });
   }
 
@@ -465,6 +534,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
     final route = ModalRoute.of(context);
     if (route == null || route.isCurrent) {
       Navigator.of(context).pop(result);
+    } else if (route.isActive && route.settings is Page) {
+      // Removing a page's route doesn't tell the app, which would bring the
+      // page back at its next change.
+      _leaveWhenCurrent = () => unawaited(_leave(result));
     } else if (route.isActive) {
       // A dialog or page of the host's is on top; leave that open.
       Navigator.of(context).removeRoute(route, result);
@@ -510,7 +583,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: const Text(
-                'Anti-spoof model not found — passive check skipped.',
+                'Anti-spoof model not available — passive check skipped.',
                 style: TextStyle(color: Colors.white, fontSize: 12),
               ),
             ),

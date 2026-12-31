@@ -549,7 +549,7 @@ void main() {
         tester,
         detection(const RecognitionConfig(randomizeLiveness: false)),
       );
-      for (final eyes in [0.9, 0.1, 0.9]) {
+      for (final eyes in [0.9, 0.1, 0.9, 0.9, 0.9]) {
         await h.frame(tester, [face(eyes: eyes)]);
       }
       expect(h.interpreter.runs, 0);
@@ -571,7 +571,9 @@ void main() {
         await open(tester, detection(const RecognitionConfig()));
         final blinks = find.text('Blink your eyes').evaluate().isNotEmpty;
         asked.add(blinks ? 'blink' : 'smile');
-        await h.frame(tester, [face()]);
+        for (var i = 0; i < 5; i++) {
+          await h.frame(tester, [face()]);
+        }
         if (blinks) await h.frame(tester, [face(eyes: 0.1)]);
         await h.frame(tester, [face(smile: blinks ? 0 : 0.9)]);
         await leave(tester);
@@ -606,6 +608,7 @@ void main() {
         face(eyes: 0.35),
         face(eyes: 0.65),
         face(yaw: 20),
+        face(),
       ]) {
         await h.frame(tester, [seen]);
       }
@@ -736,7 +739,7 @@ void main() {
             SpoofDetector(modelAsset: asset)
               ..interpreterLoader = (_) async => throw StateError('missing');
         await open(tester, detection(config, spoofModelAsset: 'spoof'));
-        expect(find.textContaining('Anti-spoof model not found'), findsOne);
+        expect(find.textContaining('Anti-spoof model not available'), findsOne);
       });
 
       testWidgets('leaving while its model loads frees it', (tester) async {
@@ -1275,14 +1278,14 @@ void main() {
       expect(store.byId('ann')!.photoPath, own.path);
     });
 
-    test('replacing somebody deletes the photo no longer used', () async {
+    test('updating somebody never deletes a photo', () async {
       final photo = File('${docs.path}/faces/ann.jpg')
         ..createSync(recursive: true);
       final store = FaceProfileStore();
       final ann = person('ann', 0).copyWith(photoPath: photo.path);
       await store.add(ann);
       await store.update(ann.copyWith(photoPath: ''));
-      expect(photo.existsSync(), isFalse);
+      expect(photo.existsSync(), isTrue);
     });
   });
 }

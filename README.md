@@ -147,6 +147,11 @@ matched.
 
 ## Limitations
 
+- Enrollment can't tell that someone else took over if they never look straight at
+  the camera. Have one person in front of it.
+- On Android foldables whose inner screen is naturally landscape, frames may be
+  analysed sideways.
+- The texts on the bundled screens are in English only.
 - Android and iOS only for the bundled screens. iOS has not been built or tested
   for 2.0.0.
 - Accuracy depends on your model. Tune `matchThreshold` on your own data.

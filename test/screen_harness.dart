@@ -166,6 +166,9 @@ Map<String, dynamic> face({
 /// Stands in for the native interpreter: returns [output] and keeps the input.
 class FakeInterpreter implements Interpreter {
   List<double> output = _unit(0);
+
+  /// Returned one by one before [output] is.
+  List<List<double>> outputs = [];
   int runs = 0;
   bool closed = false;
   Object? lastInput;
@@ -176,8 +179,9 @@ class FakeInterpreter implements Interpreter {
     runs++;
     lastInput = input;
     final row = (output as List).first as List;
+    final next = outputs.isEmpty ? this.output : outputs.removeAt(0);
     for (var i = 0; i < row.length; i++) {
-      row[i] = this.output[i];
+      row[i] = next[i];
     }
   }
 
@@ -220,6 +224,13 @@ class Harness {
   void install() {
     CameraPlatform.instance = camera;
     FaceCameraSession.resetForTest();
+    // Unknown, so that only the reported orientation counts.
+    TestWidgetsFlutterBinding.ensureInitialized()
+            .platformDispatcher
+            .displays
+            .first
+            .size =
+        Size.zero;
     createRecognizer = (_) async {
       await loading?.future;
       return FaceRecognizer.withInterpreter(interpreter);

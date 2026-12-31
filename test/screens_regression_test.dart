@@ -481,6 +481,8 @@ void main() {
             face(eyes: 0.1),
             face(),
             face(yaw: 30),
+            face(),
+            face(),
             face(smile: 1),
           ]) {
             if (h.interpreter.runs == 0) await h.frame(t, [f]);
@@ -511,6 +513,7 @@ void main() {
                 sensorOrientation: sensor,
               ),
               o,
+              Size.zero,
             )!;
             expect(
               input.rotationDegrees,

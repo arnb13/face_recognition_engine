@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 
+import '../face_recognition_util.dart';
 import '../face_recognizer.dart';
 import '../recognition_config.dart';
 import 'face_camera_session.dart';
@@ -80,6 +81,11 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   // Frames the pose must hold before capture, to avoid a blurry in-between shot.
   static const int _requiredStableFrames = 5;
 
+  // Similarity to the front view already captured below which a front view is of
+  // someone else. Far below what recognition needs, so that nobody is taken for
+  // a stranger who could have been recognised later.
+  static const double _strangerSimilarity = 0.5;
+
   static final List<_PoseStep> _allSteps = [
     _PoseStep(
       'Look straight ahead',
@@ -117,6 +123,7 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   late final FaceCameraSession _session = FaceCameraSession(
     onFrame: _onFrame,
     wantsFrame: _wantsFrame,
+    isCurrent: () => _isCurrent,
     onStarted: _onCameraStarted,
     onStopped: _onCameraStopped,
     onError: _onError,
@@ -130,6 +137,10 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   int _stepIndex = 0;
   int _stableFrames = 0;
   int? _trackingId;
+
+  /// Whether someone else may have taken over since the last capture or check.
+  bool _personUnsure = false;
+  int _strangerFrames = 0;
   bool _flash = false;
 
   bool _done = false;
@@ -145,6 +156,20 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
     final samples = widget.config.enrollSamples.clamp(1, _allSteps.length);
     _steps = _allSteps.take(samples).toList();
     unawaited(_init());
+  }
+
+  /// Finishes leaving once whatever covers this screen is gone.
+  VoidCallback? _leaveWhenCurrent;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_isCurrent) return;
+    _session.reclaim();
+    if (_leaveWhenCurrent case final leave?) {
+      _leaveWhenCurrent = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => leave());
+    }
   }
 
   Future<void> _init() async {
@@ -178,6 +203,8 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
     setState(() {
       _faceRect = null;
       _stableFrames = 0;
+      _personUnsure = true;
+      _strangerFrames = 0;
     });
   }
 
@@ -195,7 +222,13 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
   /// would close the caller's screen instead.
   bool get _isCurrent => ModalRoute.of(context)?.isCurrent ?? true;
 
-  bool _wantsFrame() => mounted && !_done && _isCurrent;
+  bool _wantsFrame() {
+    if (!mounted || _done) return false;
+    if (_isCurrent) return true;
+    // Nobody is watching who is in front of the camera meanwhile.
+    _personUnsure = true;
+    return false;
+  }
 
   Future<void> _onFrame(AnalyzedFrame frame) async {
     if (!_wantsFrame()) return;
@@ -207,11 +240,15 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
       _imageSize = frame.size;
       if (face == null) {
         _stableFrames = 0;
+        _personUnsure = true;
         _status = 'Position your face in the frame';
         return;
       }
-      // Someone else stepped in: their pose has to settle from the start.
-      if (face.trackingId != _trackingId) _stableFrames = 0;
+      // Maybe someone else stepped in: their pose has to settle from the start.
+      if (face.trackingId != _trackingId) {
+        _stableFrames = 0;
+        _personUnsure = true;
+      }
       _trackingId = face.trackingId;
 
       if (frame.faceWidthFraction < widget.config.minFaceWidthFraction) {
@@ -229,9 +266,51 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
       }
     });
 
-    if (face != null && _stableFrames >= _requiredStableFrames) {
+    if (_isStranger(frame)) {
+      setState(_startOver);
+    } else if (face != null && _stableFrames >= _requiredStableFrames) {
       await _captureCurrentStep(frame, face.boundingBox);
     }
+  }
+
+  /// Whether someone other than the person being enrolled has held a front view.
+  ///
+  /// ML Kit may give the same person a new tracking id, and nothing published
+  /// says how similar a turned face is to its front view. So a new id alone
+  /// changes nothing, nobody is asked to do anything extra, and only front views
+  /// are compared.
+  bool _isStranger(AnalyzedFrame frame) {
+    if (!_personUnsure || _collected.isEmpty) return false;
+    final face = frame.face;
+    if (face == null ||
+        frame.faceWidthFraction < widget.config.minFaceWidthFraction ||
+        !_allSteps.first.matches(frame.yaw ?? 0, face.headEulerAngleX ?? 0)) {
+      _strangerFrames = 0;
+      return false;
+    }
+    final image = frame.decode();
+    if (image == null) return false;
+    final similarity = FaceRecognitionUtil.cosineSimilarity(
+      _recognizer!.embedFrame(image, face.boundingBox),
+      _collected.first,
+    );
+    if (similarity >= min(_strangerSimilarity, widget.config.matchThreshold)) {
+      _personUnsure = false;
+      _strangerFrames = 0;
+      return false;
+    }
+    // One poor frame proves nothing.
+    return ++_strangerFrames >= _requiredStableFrames;
+  }
+
+  void _startOver() {
+    _collected.clear();
+    _photoImage = null;
+    _stepIndex = 0;
+    _stableFrames = 0;
+    _personUnsure = false;
+    _strangerFrames = 0;
+    _status = _steps.first.label;
   }
 
   Future<void> _captureCurrentStep(AnalyzedFrame frame, Rect box) async {
@@ -270,6 +349,10 @@ class _EnrollmentScreenState extends State<EnrollmentScreen> {
     final route = ModalRoute.of(context);
     if (route == null || route.isCurrent) {
       Navigator.of(context).pop(result);
+    } else if (route.isActive && route.settings is Page) {
+      // Removing a page's route doesn't tell the app, which would bring the
+      // page back at its next change.
+      _leaveWhenCurrent = () => unawaited(_finish());
     } else if (route.isActive) {
       // A dialog or page of the host's is on top; leave that open.
       Navigator.of(context).removeRoute(route, result);
