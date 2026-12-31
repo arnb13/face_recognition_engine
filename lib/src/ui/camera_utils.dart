@@ -1,6 +1,5 @@
-import 'dart:io';
-
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
@@ -11,58 +10,73 @@ const Map<DeviceOrientation, int> _orientations = {
   DeviceOrientation.landscapeRight: 270,
 };
 
-/// An ML Kit [InputImage] for a camera frame, paired with the rotation
-/// (degrees) that must be applied to the decoded RGB frame to make it upright.
+/// An ML Kit [InputImage] for a camera frame, with what is needed to relate
+/// the face boxes ML Kit returns to the frame's pixels.
 class CameraInputImage {
+  /// The image to hand to the face detector.
   final InputImage inputImage;
+
+  /// Clockwise degrees to rotate the decoded frame by to make it upright.
   final int rotationDegrees;
-  const CameraInputImage(this.inputImage, this.rotationDegrees);
+
+  /// Size of the upright frame. ML Kit's face boxes are in this space.
+  final Size uprightSize;
+
+  /// Whether the frame's pixels are already mirrored, as a selfie preview is.
+  final bool pixelsMirrored;
+
+  const CameraInputImage({
+    required this.inputImage,
+    required this.rotationDegrees,
+    required this.uprightSize,
+    required this.pixelsMirrored,
+  });
 }
 
-/// Builds the ML Kit [InputImage] for a streamed [image], handling sensor
-/// orientation, device orientation and front-camera compensation. Returns null
-/// when the frame format/orientation is unsupported.
+/// Builds the ML Kit [InputImage] for a streamed [image], or returns null when
+/// the frame's format or orientation is unsupported.
+///
+/// The platforms differ. Android delivers frames as the sensor sees them, so
+/// they need rotating and are never mirrored. iOS delivers them upright, and
+/// mirrored for the front camera, whatever `sensorOrientation` says.
 CameraInputImage? inputImageFromCameraImage(
   CameraImage image,
-  CameraController controller,
   CameraDescription camera,
+  DeviceOrientation deviceOrientation,
 ) {
-  final sensorOrientation = camera.sensorOrientation;
-  InputImageRotation? rotation;
-  if (Platform.isIOS) {
-    rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
-  } else {
-    var rotationCompensation =
-        _orientations[controller.value.deviceOrientation];
-    if (rotationCompensation == null) return null;
-    if (camera.lensDirection == CameraLensDirection.front) {
-      rotationCompensation = (sensorOrientation + rotationCompensation) % 360;
-    } else {
-      rotationCompensation =
-          (sensorOrientation - rotationCompensation + 360) % 360;
-    }
-    rotation = InputImageRotationValue.fromRawValue(rotationCompensation);
+  final isIOS = defaultTargetPlatform == TargetPlatform.iOS;
+  final isFront = camera.lensDirection == CameraLensDirection.front;
+
+  var degrees = 0;
+  if (!isIOS) {
+    final device = _orientations[deviceOrientation]!;
+    degrees = isFront
+        ? (camera.sensorOrientation + device) % 360
+        : (camera.sensorOrientation - device + 360) % 360;
   }
+  final rotation = InputImageRotationValue.fromRawValue(degrees);
   if (rotation == null) return null;
 
   final format = InputImageFormatValue.fromRawValue(image.format.raw);
-  if (format == null ||
-      (Platform.isAndroid && format != InputImageFormat.nv21) ||
-      (Platform.isIOS && format != InputImageFormat.bgra8888)) {
+  if (format != (isIOS ? InputImageFormat.bgra8888 : InputImageFormat.nv21)) {
     return null;
   }
-
   if (image.planes.length != 1) return null;
-  final plane = image.planes.first;
 
-  final inputImage = InputImage.fromBytes(
-    bytes: plane.bytes,
-    metadata: InputImageMetadata(
-      size: Size(image.width.toDouble(), image.height.toDouble()),
-      rotation: rotation,
-      format: format,
-      bytesPerRow: plane.bytesPerRow,
+  final plane = image.planes.first;
+  final size = Size(image.width.toDouble(), image.height.toDouble());
+  return CameraInputImage(
+    inputImage: InputImage.fromBytes(
+      bytes: plane.bytes,
+      metadata: InputImageMetadata(
+        size: size,
+        rotation: rotation,
+        format: format!,
+        bytesPerRow: plane.bytesPerRow,
+      ),
     ),
+    rotationDegrees: degrees,
+    uprightSize: degrees % 180 == 0 ? size : size.flipped,
+    pixelsMirrored: isIOS && isFront,
   );
-  return CameraInputImage(inputImage, rotation.rawValue);
 }

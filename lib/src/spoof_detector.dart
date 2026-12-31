@@ -2,8 +2,9 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:image/image.dart' as img;
-import 'package:tflite_flutter/tflite_flutter.dart';
+import 'package:flutter_litert/flutter_litert.dart';
 
 /// Passive (single-frame) texture/CNN anti-spoofing detector.
 ///
@@ -19,9 +20,9 @@ import 'package:tflite_flutter/tflite_flutter.dart';
 /// model you ship — the defaults match a common 80×80 / 3-class (print, live,
 /// replay) MiniFASNet export.
 ///
-/// The detector fails *open*: if the model is missing or inference throws,
-/// [liveProbability] returns `null` and the caller skips the spoof gate so the
-/// app keeps working. Tighten this to fail-closed once you trust your model.
+/// The detector fails *open*: if the model is missing or unsuitable, or
+/// inference fails, [liveProbability] returns `null` and the caller skips the
+/// spoof gate so the app keeps working. Tighten this to fail-closed once you trust your model.
 class SpoofDetector {
   /// Asset key of the model to load (in the consuming app's assets, or a
   /// `packages/<pkg>/...` key). There is no default — anti-spoofing is opt-in.
@@ -47,8 +48,11 @@ class SpoofDetector {
   /// Per-channel input normalization: `value = pixel / 255 * scale - shift`.
   /// Defaults give the [0,1] range. For [-1,1] use scale 2, shift 1.
   final double normScale;
+
+  /// Subtracted after scaling; see [normScale].
   final double normShift;
 
+  /// Creates a detector. Call [load] before using it.
   SpoofDetector({
     required this.modelAsset,
     this.inputSize = 80,
@@ -60,78 +64,155 @@ class SpoofDetector {
     this.normShift = 0.0,
   });
 
+  /// Creates a detector that already holds [interpreter], so tests can supply
+  /// a fake one. [dispose] closes [interpreter].
+  @visibleForTesting
+  SpoofDetector.withInterpreter(
+    Interpreter interpreter, {
+    this.modelAsset = '',
+    this.inputSize = 80,
+    this.cropScale = 2.7,
+    this.numClasses = 3,
+    this.liveIndex = 1,
+    this.applySoftmax = true,
+    this.normScale = 1.0,
+    this.normShift = 0.0,
+  }) : _interpreter = interpreter,
+       _loaded = true;
+
+  /// Replaces `Interpreter.fromAsset` in [load], so tests can supply a fake.
+  @visibleForTesting
+  Future<Interpreter> Function(String asset) interpreterLoader =
+      Interpreter.fromAsset;
+
   Interpreter? _interpreter;
   bool _loaded = false;
+  bool _disposed = false;
+  Future<void>? _loading;
+
+  /// Why the last [load] failed, or null.
   String? loadError;
 
+  /// Whether a usable model is loaded.
   bool get isAvailable => _loaded;
 
   /// Attempts to load the model. Never throws — inspect [isAvailable] /
   /// [loadError] afterwards.
-  Future<void> load() async {
+  ///
+  /// The model is run once on a blank image, so one that does not fit
+  /// [inputSize] and [numClasses] is reported here. Does nothing when a model is
+  /// already loaded; a failed load can be retried. Fails after [dispose].
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  Future<void> _load() async {
+    Interpreter? interpreter;
     try {
-      _interpreter = await Interpreter.fromAsset(modelAsset);
+      _checkNotDisposed();
+      if (!_hasValidLiveIndex) {
+        throw RangeError.range(liveIndex, 0, numClasses - 1, 'liveIndex');
+      }
+      interpreter = await interpreterLoader(modelAsset);
+      _checkNotDisposed();
+      _run(interpreter, img.Image(width: inputSize, height: inputSize));
+      _interpreter = interpreter;
       _loaded = true;
       loadError = null;
     } catch (e) {
-      _loaded = false;
+      interpreter?.close();
       loadError = e.toString();
     }
   }
 
+  bool get _hasValidLiveIndex => liveIndex >= 0 && liveIndex < numClasses;
+
+  void _checkNotDisposed() {
+    if (_disposed) {
+      throw StateError('This SpoofDetector has been disposed.');
+    }
+  }
+
   /// Returns the model's estimated probability the face is a live person, in
-  /// `[0, 1]`. Returns `null` when the model is unavailable or inference fails,
-  /// signalling the caller to skip the spoof gate.
+  /// `[0, 1]`. Returns `null` when the model is unavailable, inference fails or
+  /// yields non-finite scores, or [faceBox] does not overlap [frame],
+  /// signalling the caller to skip the spoof gate. Throws [StateError] after
+  /// [dispose].
   ///
   /// [frame] is the upright RGB frame; [faceBox] is the face rectangle in that
   /// frame's coordinate space.
   double? liveProbability(img.Image frame, Rect faceBox) {
+    _checkNotDisposed();
     final interpreter = _interpreter;
-    if (interpreter == null || !_loaded) return null;
+    if (interpreter == null || !_loaded || !_hasValidLiveIndex) return null;
     try {
-      final img.Image crop = _marginCrop(frame, faceBox, cropScale);
-      final img.Image resized = img.copyResize(
-        crop,
-        width: inputSize,
-        height: inputSize,
+      final img.Image? crop = _marginCrop(frame, faceBox, cropScale);
+      if (crop == null) return null;
+      final raw = _run(
+        interpreter,
+        img.copyResize(crop, width: inputSize, height: inputSize),
       );
-
-      final input = _toInputTensor(resized);
-      final output = List.generate(1, (_) => List.filled(numClasses, 0.0));
-      interpreter.run(input, output);
-
-      final scores = applySoftmax ? _softmax(output[0]) : output[0];
-      final idx = liveIndex.clamp(0, scores.length - 1);
-      return scores[idx].toDouble();
+      if (raw.any((s) => !s.isFinite)) return null;
+      final scores = applySoftmax ? _softmax(raw) : raw;
+      return scores[liveIndex].clamp(0.0, 1.0);
     } catch (_) {
       return null;
     }
   }
 
-  /// Crops [box] expanded by [scale] about its centre, clamped to [frame].
-  img.Image _marginCrop(img.Image frame, Rect box, double scale) {
+  /// Returns the raw outputs for an [inputSize]-square image. Throws if the
+  /// model does not fit.
+  List<double> _run(Interpreter interpreter, img.Image image) {
+    final output = List.generate(1, (_) => List.filled(numClasses, 0.0));
+    interpreter.run(_toInputTensor(image), output);
+    if (output[0].length != numClasses) {
+      throw StateError(
+        'Expected $numClasses scores but the model gave ${output[0].length}.',
+      );
+    }
+    return output[0];
+  }
+
+  /// Crops the part of [box], expanded by [scale] about its centre, that lies
+  /// inside [frame]. Null when [box] itself does not overlap [frame].
+  img.Image? _marginCrop(img.Image frame, Rect box, double scale) {
+    if (!box.isFinite ||
+        box.isEmpty ||
+        box.right <= 0 ||
+        box.bottom <= 0 ||
+        box.left >= frame.width ||
+        box.top >= frame.height) {
+      return null;
+    }
     final double cx = box.left + box.width / 2;
     final double cy = box.top + box.height / 2;
     final double side = max(box.width, box.height) * scale;
 
-    final int x = (cx - side / 2).round().clamp(0, frame.width - 1);
-    final int y = (cy - side / 2).round().clamp(0, frame.height - 1);
-    final int w = side.round().clamp(1, frame.width - x);
-    final int h = side.round().clamp(1, frame.height - y);
+    final int left = (cx - side / 2).round();
+    final int top = (cy - side / 2).round();
+    final int x = left.clamp(0, frame.width - 1);
+    final int y = top.clamp(0, frame.height - 1);
+    final int w = (left + side.round() - x).clamp(1, frame.width - x);
+    final int h = (top + side.round() - y).clamp(1, frame.height - y);
 
     return img.copyCrop(frame, x: x, y: y, width: w, height: h);
   }
 
   /// Builds the `[1, inputSize, inputSize, 3]` float input tensor (NHWC).
   Object _toInputTensor(img.Image image) {
+    if (!image.hasPalette && image.format != img.Format.uint8) {
+      image = image.convert(format: img.Format.uint8);
+    }
+    final bool gray = image.numChannels < 3;
     final buffer = Float32List(1 * inputSize * inputSize * 3);
     int i = 0;
     for (int y = 0; y < inputSize; y++) {
       for (int x = 0; x < inputSize; x++) {
         final p = image.getPixel(x, y);
         buffer[i++] = p.r / 255.0 * normScale - normShift;
-        buffer[i++] = p.g / 255.0 * normScale - normShift;
-        buffer[i++] = p.b / 255.0 * normScale - normShift;
+        buffer[i++] = (gray ? p.r : p.g) / 255.0 * normScale - normShift;
+        buffer[i++] = (gray ? p.r : p.b) / 255.0 * normScale - normShift;
       }
     }
     return buffer.reshape([1, inputSize, inputSize, 3]);
@@ -145,14 +226,16 @@ class SpoofDetector {
       exps[i] = exp(logits[i] - m);
       sum += exps[i];
     }
-    if (sum == 0) return logits;
     for (int i = 0; i < exps.length; i++) {
       exps[i] /= sum;
     }
     return exps;
   }
 
+  /// Releases the native interpreter; the detector cannot be used again.
+  /// Calling this more than once has no further effect.
   void dispose() {
+    _disposed = true;
     _interpreter?.close();
     _interpreter = null;
     _loaded = false;

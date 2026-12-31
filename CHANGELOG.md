@@ -1,3 +1,12 @@
+## 2.0.0
+
+- **Breaking:** built on `material_ui`, ML Kit 1.x and `flutter_litert` (replacing the discontinued `tflite_flutter`). An `InterpreterOptions` passed to `FaceRecognizer.create` now comes from `flutter_litert`, which has no `GpuDelegateV2` on Android. iOS needs Swift Package Manager. Apps still on `flutter/material.dart` keep working, but should pass `accentColor`.
+- **Breaking:** `RecognitionResult.profile` is null when nothing matched, as documented. The accidental `AssetGenImage` export is gone.
+- **iOS: enroll everyone again.** Frames were rotated twice, so iOS embeddings came from the wrong part of the picture. Android enrollments stay valid.
+- Liveness is stricter: it is tied to one face, a still photo of a smile or turned head no longer passes, and it restarts after the app was in the background.
+- `FaceProfileStore` no longer loses people when used before `load`, when the file is damaged, or when writes overlap.
+- Fixed a possible crash and a camera left on when leaving a screen early, the "move closer" check being too strict in portrait, and wrong crops at the frame edge.
+
 ## 1.1.0
 
 Minor rather than patch: the dependency and SDK floors below are breaking for

@@ -13,8 +13,13 @@ class EnrollmentResult {
   final List<List<double>> templates;
 
   /// JPEG bytes of a roomy crop of the front pose, or null if none captured.
+  ///
+  /// These are encoded: write them to a file as they are. To use
+  /// `FaceProfileStore.savePhoto`, decode them first with `decodeJpg` from
+  /// `package:image`, which this package does not re-export.
   final Uint8List? photoJpg;
 
+  /// Creates a result.
   const EnrollmentResult({required this.templates, this.photoJpg});
 }
 
@@ -22,8 +27,12 @@ class EnrollmentResult {
 /// [similarity] of the match. `detect` returns null instead of this when the
 /// user cancels or the liveness check fails.
 class DetectionResult {
+  /// The person recognised.
   final FaceProfile profile;
+
+  /// Cosine similarity of the match, at least the configured threshold.
   final double similarity;
 
+  /// Creates a result.
   const DetectionResult({required this.profile, required this.similarity});
 }

@@ -1,14 +1,15 @@
 import 'package:face_recognition_engine/face_recognition_engine.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Demonstrates the two camera flows: [FaceRecognitionKit.enroll] and
 /// [FaceRecognitionKit.detect]. Enrolled people are kept in memory here; a real
 /// app would persist them (e.g. with the bundled [FaceProfileStore]).
 ///
 /// Before running:
-///  - Add a MobileFaceNet `.tflite` (112×112 → 192-d) to this example's assets
-///    and declare it in `example/pubspec.yaml`, then set [_modelAsset] to match.
-///  - Grant camera permission (wire up `permission_handler` or similar).
+///  - Save a MobileFaceNet `.tflite` (112×112 → 192-d) as
+///    `example/assets/mobilefacenet.tflite`. The folder is already declared in
+///    `example/pubspec.yaml`.
+///  - Use a real device. The camera plugin asks for permission on first use.
 void main() => runApp(const ExampleApp());
 
 /// Asset key of your MobileFaceNet model — no model is bundled with the package.
@@ -52,6 +53,7 @@ class _HomePageState extends State<HomePage> {
       config: _config,
       modelAsset: _modelAsset,
     );
+    if (!mounted) return;
     if (result == null) {
       setState(() => _log = 'Enrollment cancelled.');
       return;
@@ -81,6 +83,7 @@ class _HomePageState extends State<HomePage> {
       config: _config,
       modelAsset: _modelAsset,
     );
+    if (!mounted) return;
     setState(
       () => _log = result == null
           ? 'No match / cancelled.'
